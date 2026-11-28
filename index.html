@@ -3289,16 +3289,20 @@
                             <div class="shrink-0">
                                 ${(() => {
                                     const detectAutoGroup = (exp) => {
-                                        const text = `${exp.title || ''} ${exp.notes || ''}`.toLowerCase();
-                                        if (/\b(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water)\b/.test(text)) return 'Tea';
-                                        if (/\b(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell)\b/.test(text)) return 'Petrol';
-                                        if (/\b(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering)\b/.test(text)) return 'Food';
+                                        const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
+                                        if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
+                                        if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
+                                        if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
+                                        if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
+                                        if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
                                         return 'Other';
                                     };
                                     const buckets = [
                                         { key: 'Food', color: '#84cc16', text: 'text-lime-300', dot: 'bg-lime-400', amount: 0 },
                                         { key: 'Petrol', color: '#38bdf8', text: 'text-sky-300', dot: 'bg-sky-400', amount: 0 },
                                         { key: 'Tea', color: '#facc15', text: 'text-yellow-300', dot: 'bg-yellow-400', amount: 0 },
+                                        { key: 'Travel', color: '#a78bfa', text: 'text-violet-300', dot: 'bg-violet-400', amount: 0 },
+                                        { key: 'Gear & Ops', color: '#fb923c', text: 'text-orange-300', dot: 'bg-orange-400', amount: 0 },
                                         { key: 'Other', color: '#f43f5e', text: 'text-rose-300', dot: 'bg-rose-400', amount: 0 }
                                     ];
                                     const bMap = Object.fromEntries(buckets.map(b => [b.key, b]));
@@ -4897,19 +4901,25 @@
             const totalAmount = filtered.reduce((s, e) => s + Number(e.amount || 0), 0);
             const officeTotal = filtered.filter(e => e.category === 'Office').reduce((s, e) => s + Number(e.amount || 0), 0);
             const shootTotal = filtered.filter(e => e.category === 'Shoot').reduce((s, e) => s + Number(e.amount || 0), 0);
+            const today = todayStr();
+            const upcomingCount = filtered.filter(e => e.date && e.date > today).length;
 
             const detectAutoExpenseGroup = (exp) => {
-                const text = `${exp.title || ''} ${exp.notes || ''}`.toLowerCase();
-                if (/\b(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water)\b/.test(text)) return 'Tea';
-                if (/\b(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell)\b/.test(text)) return 'Petrol';
-                if (/\b(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering)\b/.test(text)) return 'Food';
+                const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
+                if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
+                if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
+                if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
+                if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
+                if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
                 return 'Other';
             };
 
             const autoBucketConfig = [
                 { key: 'Food', label: 'Food & Meals', icon: 'fa-utensils', color: '#65a30d', amount: 0, count: 0 },
-                { key: 'Petrol', label: 'Petrol & Fuel', icon: 'fa-gas-pump', color: '#3f3f46', amount: 0, count: 0 },
-                { key: 'Tea', label: 'Tea & Refreshments', icon: 'fa-mug-hot', color: '#facc15', amount: 0, count: 0 },
+                { key: 'Petrol', label: 'Petrol & Fuel', icon: 'fa-gas-pump', color: '#0284c7', amount: 0, count: 0 },
+                { key: 'Tea', label: 'Tea & Refreshments', icon: 'fa-mug-hot', color: '#eab308', amount: 0, count: 0 },
+                { key: 'Travel', label: 'Travel & Commute', icon: 'fa-car-side', color: '#7c3aed', amount: 0, count: 0 },
+                { key: 'Gear & Ops', label: 'Gear, Studio & Ops', icon: 'fa-camera-retro', color: '#ea580c', amount: 0, count: 0 },
                 { key: 'Other', label: 'Other Expenses', icon: 'fa-layer-group', color: '#e11d48', amount: 0, count: 0 }
             ];
             const bucketMap = Object.fromEntries(autoBucketConfig.map(b => [b.key, b]));
@@ -4920,13 +4930,10 @@
                 bucketMap[key].count += 1;
             });
 
-            const segments = autoBucketConfig.sort((a, b) => b.amount - a.amount);
-
-            const cx = 110, cy = 110, r = 82, sw = 18;
+            const activeSegs = autoBucketConfig.filter(s => s.amount > 0).sort((a, b) => b.amount - a.amount);
+            const cx = 110, cy = 110, r = 82, sw = 22;
             const circ = 2 * Math.PI * r;
-            const activeSegs = segments.filter(s => s.amount > 0);
-            const gap = activeSegs.length > 1 ? 20 : 0;
-
+            const gap = activeSegs.length > 1 ? 10 : 0;
             let cumFrac = 0;
             const arcsSvg = totalAmount > 0 ? activeSegs.map(seg => {
                 const frac = seg.amount / totalAmount;
@@ -4946,7 +4953,7 @@
                             <div class="min-w-0 flex-1">
                                 <h3 class="font-bold text-base text-slate-900 dark:text-white leading-tight">Auto Category Pie Chart</h3>
                                 <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                                    ${state.filterCategory === 'All' ? 'All Categories' : escapeHtml(state.filterCategory + ' Expense')} • ${filtered.length} ${filtered.length === 1 ? 'record' : 'records'}
+                                    ${state.filterCategory === 'All' ? 'All Categories' : escapeHtml(state.filterCategory + ' Expense')} • ${filtered.length} ${filtered.length === 1 ? 'record' : 'records'}${upcomingCount > 0 ? ` (${upcomingCount} upcoming)` : ''}
                                 </p>
                             </div>
                             <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center shrink-0 transition">
@@ -4988,7 +4995,7 @@
                             <h4 class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 px-1">Auto-Detected Categories</h4>
                             ${activeSegs.length === 0 ? `
                                 <p class="text-xs text-slate-400 text-center py-4">No expense records in current filter.</p>
-                            ` : segments.map(seg => {
+                            ` : activeSegs.map(seg => {
                                 const pct = totalAmount > 0 ? Math.round((seg.amount / totalAmount) * 100) : 0;
                                 return `
                                     <div class="flex items-center justify-between gap-3 bg-slate-50/85 dark:bg-slate-800/60 px-3.5 py-2.5 rounded-2xl border border-slate-200/60 dark:border-slate-700/60">
