@@ -5811,20 +5811,24 @@
                 await setDoc(doc(db, 'expenses', expId), record);
 
                 if (!isAdminOrDev(ownerUser)) {
-                    const prevAmt = existing ? round2(existing.amount) : 0;
-                    const diff = round2(amount - prevAmt);
-                    if (diff !== 0) {
-                        const wRes = await adjustWallet(ownerId, -diff);
-                        if (wRes.excessAdded > 0) {
-                            await createAppNotification({
-                                recipientRole: 'admin',
-                                type: 'excess_spent',
-                                title: 'Excess Expense Alert',
-                                message: `${ownerUser.name} exceeded wallet by ${formatCurrency(wRes.excessAdded)} on "${title}"`,
-                                amount: wRes.excessAdded,
-                                triggeredBy: ownerUser.name
-                            });
+                    try {
+                        const prevAmt = existing ? round2(existing.amount) : 0;
+                        const diff = round2(amount - prevAmt);
+                        if (diff !== 0) {
+                            const wRes = await adjustWallet(ownerId, -diff);
+                            if (wRes.excessAdded > 0) {
+                                await createAppNotification({
+                                    recipientRole: 'admin',
+                                    type: 'excess_spent',
+                                    title: 'Excess Expense Alert',
+                                    message: `${ownerUser.name} exceeded wallet by ${formatCurrency(wRes.excessAdded)} on "${title}"`,
+                                    amount: wRes.excessAdded,
+                                    triggeredBy: ownerUser.name
+                                });
+                            }
                         }
+                    } catch (walletErr) {
+                        console.warn('Wallet sync skipped after expense save:', walletErr);
                     }
                 }
 
