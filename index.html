@@ -1228,8 +1228,121 @@
             filterUser: 'All',
             filterStartDate: '',
             filterEndDate: '',
-            searchQuery: ''
+            searchQuery: '',
+            aiCategoryCache: {}
         };
+
+        const AUTO_CATEGORY_GROUPS = [
+            { key: 'Food', label: 'Food & Meals', icon: 'fa-utensils', color: '#65a30d', ringColor: '#84cc16', text: 'text-lime-300', dot: 'bg-lime-400' },
+            { key: 'Petrol', label: 'Petrol & Fuel', icon: 'fa-gas-pump', color: '#0284c7', ringColor: '#38bdf8', text: 'text-sky-300', dot: 'bg-sky-400' },
+            { key: 'Tea', label: 'Tea & Refreshments', icon: 'fa-mug-hot', color: '#eab308', ringColor: '#facc15', text: 'text-yellow-300', dot: 'bg-yellow-400' },
+            { key: 'Travel', label: 'Travel & Commute', icon: 'fa-car-side', color: '#7c3aed', ringColor: '#a78bfa', text: 'text-violet-300', dot: 'bg-violet-400' },
+            { key: 'Gear & Ops', label: 'Gear, Studio & Ops', icon: 'fa-camera-retro', color: '#ea580c', ringColor: '#fb923c', text: 'text-orange-300', dot: 'bg-orange-400' },
+            { key: 'Other', label: 'Other Expenses', icon: 'fa-layer-group', color: '#e11d48', ringColor: '#f43f5e', text: 'text-rose-300', dot: 'bg-rose-400' }
+        ];
+
+        function classifyExpenseFallback(exp) {
+            if (exp && exp.aiCategory && AUTO_CATEGORY_GROUPS.some(g => g.key === exp.aiCategory)) {
+                return exp.aiCategory;
+            }
+            if (exp && exp.id && state.aiCategoryCache[exp.id]) {
+                return state.aiCategoryCache[exp.id];
+            }
+            const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
+            if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
+            if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
+            if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
+            if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
+            if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
+            return 'Other';
+        }
+
+        async function analyzeExpensesWithAI(expensesList, forceReanalyze = false) {
+            const targets = (expensesList || []).filter(e =>
+                forceReanalyze || (!e.aiCategory && !state.aiCategoryCache[e.id])
+            );
+            if (targets.length === 0) return false;
+
+            const batch = targets.slice(0, 60).map(e => ({
+                id: e.id,
+                title: e.title || '',
+                category: e.category || '',
+                clientOrPlace: e.clientNamePlace || '',
+                notes: e.notes || '',
+                amount: Number(e.amount || 0),
+                date: e.date || ''
+            }));
+
+            const apiKey = "";
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+            const payload = {
+                systemInstruction: {
+                    parts: [{
+                        text: "You are an expert financial expense classifier for a photography and creative studio in India. Classify each expense into exactly one of these categories: 'Food', 'Petrol', 'Tea', 'Travel', 'Gear & Ops', or 'Other'. Understand Indian terms (e.g., chai, tiffin, bunk, rapido, auto, batta, rental, shoot props). Return only structured JSON."
+                    }]
+                },
+                contents: [{
+                    role: 'user',
+                    parts: [{ text: `Categorize these expenses:\n${JSON.stringify(batch)}` }]
+                }],
+                generationConfig: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: "ARRAY",
+                        items: {
+                            type: "OBJECT",
+                            properties: {
+                                id: { type: "STRING" },
+                                aiCategory: {
+                                    type: "STRING",
+                                    enum: ["Food", "Petrol", "Tea", "Travel", "Gear & Ops", "Other"]
+                                }
+                            },
+                            required: ["id", "aiCategory"]
+                        }
+                    }
+                }
+            };
+
+            let response = null;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                try {
+                    response = await fetch(apiUrl, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+                    if (response.ok) break;
+                } catch (e) { }
+                await new Promise(r => setTimeout(r, Math.pow(2, attempt) * 1000));
+            }
+
+            if (!response || !response.ok) throw new Error('AI service unavailable');
+            const result = await response.json();
+            const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+            if (!rawText) return false;
+
+            const parsed = JSON.parse(rawText);
+            if (!Array.isArray(parsed) || parsed.length === 0) return false;
+
+            const validKeys = new Set(AUTO_CATEGORY_GROUPS.map(g => g.key));
+            const { db, doc, updateDoc } = window.FB || {};
+            let updatedAny = false;
+
+            for (const item of parsed) {
+                if (!item || !item.id || !validKeys.has(item.aiCategory)) continue;
+                state.aiCategoryCache[item.id] = item.aiCategory;
+                const localExp = state.expenses.find(x => x.id === item.id);
+                if (localExp && localExp.aiCategory !== item.aiCategory) {
+                    localExp.aiCategory = item.aiCategory;
+                    updatedAny = true;
+                    if (db && doc && updateDoc) {
+                        updateDoc(doc(db, 'expenses', item.id), { aiCategory: item.aiCategory }).catch(() => { });
+                    }
+                }
+            }
+            return updatedAny;
+        }
 
         function isPtrAllowed() {
             return Boolean(state.currentUser && !state.isDbLoading && state.activeTab !== 'add');
@@ -3288,26 +3401,10 @@
                             </div>
                             <div class="shrink-0">
                                 ${(() => {
-                                    const detectAutoGroup = (exp) => {
-                                        const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
-                                        if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
-                                        if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
-                                        if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
-                                        if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
-                                        if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
-                                        return 'Other';
-                                    };
-                                    const buckets = [
-                                        { key: 'Food', color: '#84cc16', text: 'text-lime-300', dot: 'bg-lime-400', amount: 0 },
-                                        { key: 'Petrol', color: '#38bdf8', text: 'text-sky-300', dot: 'bg-sky-400', amount: 0 },
-                                        { key: 'Tea', color: '#facc15', text: 'text-yellow-300', dot: 'bg-yellow-400', amount: 0 },
-                                        { key: 'Travel', color: '#a78bfa', text: 'text-violet-300', dot: 'bg-violet-400', amount: 0 },
-                                        { key: 'Gear & Ops', color: '#fb923c', text: 'text-orange-300', dot: 'bg-orange-400', amount: 0 },
-                                        { key: 'Other', color: '#f43f5e', text: 'text-rose-300', dot: 'bg-rose-400', amount: 0 }
-                                    ];
+                                    const buckets = AUTO_CATEGORY_GROUPS.map(g => ({ ...g, color: g.ringColor, amount: 0 }));
                                     const bMap = Object.fromEntries(buckets.map(b => [b.key, b]));
                                     filtered.forEach(e => {
-                                        bMap[detectAutoGroup(e)].amount += Number(e.amount || 0);
+                                        bMap[classifyExpenseFallback(e)].amount += Number(e.amount || 0);
                                     });
                                     const active = buckets.filter(b => b.amount > 0).sort((a, b) => b.amount - a.amount);
                                     const cx = 22, cy = 22, r = 16, sw = 4.5;
@@ -4156,6 +4253,11 @@
                         driveWebViewLink: driveWebViewLink || null,
                         createdAt: existingExp ? existingExp.createdAt : new Date().toISOString()
                     });
+                    if (navigator.onLine) {
+                        analyzeExpensesWithAI([{ id: expenseId, title, category, clientNamePlace, notes, amount, date }], true)
+                            .then(() => { if (state.activeTab === 'home') softRender(); })
+                            .catch(() => { });
+                    }
                 } catch (saveErr) {
                     if (walletOwnerId) {
                         try { await adjustWallet(walletOwnerId, -walletDelta); } catch (e) { }
@@ -4870,62 +4972,40 @@
             }
         }
 
-        function setFilterCategory(cat) {
-            if (state.filterCategory === cat) {
+        function setFilterCategory(category) {
+            if (state.filterCategory === category) {
                 syncHomeCategoryBubble(true);
                 return;
             }
-
-            state.filterCategory = cat;
+            state.filterCategory = category;
             syncHomeCategoryBubble(true);
 
-            const prevContainer = document.getElementById('home-expense-records-container');
-            if (prevContainer) {
-                const temp = document.createElement('div');
-                temp.innerHTML = renderHomeTab();
-                const nextHero = temp.querySelector('.liquid-hero-card');
-                const currHero = document.querySelector('#main-content .liquid-hero-card');
-                if (currHero && nextHero) currHero.innerHTML = nextHero.innerHTML;
+            const temp = document.createElement('div');
+            temp.innerHTML = renderHomeTab();
 
-                const nextContainer = temp.querySelector('#home-expense-records-container');
-                if (nextContainer) {
-                    prevContainer.innerHTML = nextContainer.innerHTML;
-                    return;
-                }
-            }
-            renderMainContentOnly();
+            const nextHero = temp.querySelector('.liquid-hero-card');
+            const currHero = document.querySelector('#main-content .liquid-hero-card');
+            if (currHero && nextHero) currHero.innerHTML = nextHero.innerHTML;
+
+            const nextRecords = temp.querySelector('#home-expense-records-container');
+            const currRecords = document.getElementById('home-expense-records-container');
+            if (currRecords && nextRecords) currRecords.innerHTML = nextRecords.innerHTML;
         }
 
-        function openHomeExpenseChartModal() {
+        function openHomeExpenseChartModal(isAiLoading = false, aiAnalyzedCount = 0) {
             const filtered = getFilteredExpenses();
             const totalAmount = filtered.reduce((s, e) => s + Number(e.amount || 0), 0);
             const officeTotal = filtered.filter(e => e.category === 'Office').reduce((s, e) => s + Number(e.amount || 0), 0);
             const shootTotal = filtered.filter(e => e.category === 'Shoot').reduce((s, e) => s + Number(e.amount || 0), 0);
             const today = todayStr();
             const upcomingCount = filtered.filter(e => e.date && e.date > today).length;
+            const unanalyzedCount = filtered.filter(e => !e.aiCategory && !state.aiCategoryCache[e.id]).length;
 
-            const detectAutoExpenseGroup = (exp) => {
-                const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
-                if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
-                if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
-                if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
-                if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
-                if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
-                return 'Other';
-            };
-
-            const autoBucketConfig = [
-                { key: 'Food', label: 'Food & Meals', icon: 'fa-utensils', color: '#65a30d', amount: 0, count: 0 },
-                { key: 'Petrol', label: 'Petrol & Fuel', icon: 'fa-gas-pump', color: '#0284c7', amount: 0, count: 0 },
-                { key: 'Tea', label: 'Tea & Refreshments', icon: 'fa-mug-hot', color: '#eab308', amount: 0, count: 0 },
-                { key: 'Travel', label: 'Travel & Commute', icon: 'fa-car-side', color: '#7c3aed', amount: 0, count: 0 },
-                { key: 'Gear & Ops', label: 'Gear, Studio & Ops', icon: 'fa-camera-retro', color: '#ea580c', amount: 0, count: 0 },
-                { key: 'Other', label: 'Other Expenses', icon: 'fa-layer-group', color: '#e11d48', amount: 0, count: 0 }
-            ];
+            const autoBucketConfig = AUTO_CATEGORY_GROUPS.map(g => ({ ...g, amount: 0, count: 0 }));
             const bucketMap = Object.fromEntries(autoBucketConfig.map(b => [b.key, b]));
 
             filtered.forEach(e => {
-                const key = detectAutoExpenseGroup(e);
+                const key = classifyExpenseFallback(e);
                 bucketMap[key].amount += Number(e.amount || 0);
                 bucketMap[key].count += 1;
             });
@@ -4949,9 +5029,14 @@
             root.innerHTML = `
                 <div class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
                     <div class="ios-glass-modal rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
-                        <div class="flex items-center justify-between gap-3 shrink-0">
+                        <div class="flex items-center justify-between gap-2 shrink-0">
                             <div class="min-w-0 flex-1">
-                                <h3 class="font-bold text-base text-slate-900 dark:text-white leading-tight">Auto Category Pie Chart</h3>
+                                <div class="flex items-center gap-1.5">
+                                    <h3 class="font-bold text-base text-slate-900 dark:text-white leading-tight truncate">AI Expense Category Chart</h3>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border border-indigo-500/20 shrink-0">
+                                        <i class="fa-solid fa-wand-magic-sparkles text-[8.5px]"></i>AI
+                                    </span>
+                                </div>
                                 <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                                     ${state.filterCategory === 'All' ? 'All Categories' : escapeHtml(state.filterCategory + ' Expense')} • ${filtered.length} ${filtered.length === 1 ? 'record' : 'records'}${upcomingCount > 0 ? ` (${upcomingCount} upcoming)` : ''}
                                 </p>
@@ -4992,7 +5077,7 @@
                         </div>
 
                         <div class="space-y-2 flex-1 overflow-y-auto no-scrollbar pt-2 border-t border-slate-200/60 dark:border-slate-800">
-                            <h4 class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 px-1">Auto-Detected Categories</h4>
+                            <h4 class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400 px-1">AI-Detected Categories</h4>
                             ${activeSegs.length === 0 ? `
                                 <p class="text-xs text-slate-400 text-center py-4">No expense records in current filter.</p>
                             ` : activeSegs.map(seg => {
@@ -5018,6 +5103,77 @@
                     </div>
                 </div>
             `;
+
+            if (unanalyzedCount > 0 && navigator.onLine) {
+                runAutoAiChartSync(filtered, false);
+            }
+        }
+
+        async function triggerAiExpenseRecategorize() {
+            const filtered = getFilteredExpenses();
+            if (filtered.length === 0) return;
+            await runAutoAiChartSync(filtered, true);
+        }
+
+        let isBackgroundAiRunning = false;
+        async function runAutoAiChartSync(filtered, forceReanalyze) {
+            if (isBackgroundAiRunning) return;
+            isBackgroundAiRunning = true;
+            try {
+                const updated = await analyzeExpensesWithAI(filtered, forceReanalyze);
+                if (updated) {
+                    const modalOpen = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+                    if (modalOpen) {
+                        openHomeExpenseChartModal(false, 0);
+                    }
+                    if (state.activeTab === 'home') {
+                        const temp = document.createElement('div');
+                        temp.innerHTML = renderHomeTab();
+                        const nextHero = temp.querySelector('.liquid-hero-card');
+                        const currHero = document.querySelector('#main-content .liquid-hero-card');
+                        if (currHero && nextHero) currHero.innerHTML = nextHero.innerHTML;
+                    }
+                }
+            } catch (err) {
+                // Silently fall back to built-in classification in background
+            } finally {
+                isBackgroundAiRunning = false;
+            }
+        }
+
+        async function triggerAiExpenseRecategorize() {
+            const filtered = getFilteredExpenses();
+            if (filtered.length === 0) return;
+            await runAutoAiChartSync(filtered, true);
+        }
+
+        async function runAutoAiChartSync(filtered, forceReanalyze) {
+            const targetCount = forceReanalyze
+                ? filtered.length
+                : filtered.filter(e => !e.aiCategory && !state.aiCategoryCache[e.id]).length;
+            openHomeExpenseChartModal(true, 0);
+            try {
+                await analyzeExpensesWithAI(filtered, forceReanalyze);
+                const modalOpen = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+                if (modalOpen) {
+                    openHomeExpenseChartModal(false, targetCount);
+                }
+                if (state.activeTab === 'home') {
+                    const temp = document.createElement('div');
+                    temp.innerHTML = renderHomeTab();
+                    const nextHero = temp.querySelector('.liquid-hero-card');
+                    const currHero = document.querySelector('#main-content .liquid-hero-card');
+                    if (currHero && nextHero) currHero.innerHTML = nextHero.innerHTML;
+                }
+            } catch (err) {
+                const modalOpen = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
+                if (modalOpen) {
+                    openHomeExpenseChartModal(false, 0);
+                }
+                if (forceReanalyze) {
+                    showToast('Using built-in smart categorization (AI offline).', 'info');
+                }
+            }
         }
 
         function handleSearchInput(e) {
