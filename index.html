@@ -5130,7 +5130,7 @@
 
         function renderExpenseCard(exp) {
             const isAdmin = isAdminOrDev(state.currentUser);
-            const canModify = isAdmin || exp.userId === state.currentUser.id;
+            const canModify = Boolean(state.currentUser && exp.userId === state.currentUser.id);
             const isShoot = exp.category === 'Shoot';
             const isUpcoming = exp.date && exp.date > todayStr();
             const aiKey = classifyExpenseFallback(exp);
@@ -5582,6 +5582,8 @@
         }
 
         function startEditExpense(expenseId) {
+            const exp = state.expenses.find(e => e.id === expenseId);
+            if (!exp || !state.currentUser || exp.userId !== state.currentUser.id) return;
             state.editingExpenseId = expenseId;
             state.tempBillData = null;
             state.tempFormCache = null;
@@ -5815,7 +5817,7 @@
 
         function confirmDeleteExpense(expenseId) {
             const exp = state.expenses.find(e => e.id === expenseId);
-            if (!exp) return;
+            if (!exp || !state.currentUser || exp.userId !== state.currentUser.id) return;
             showConfirmModal(
                 'Delete Expense',
                 `Move "${exp.title}" (${formatCurrency(exp.amount)}) to the Recycle Bin?`,
