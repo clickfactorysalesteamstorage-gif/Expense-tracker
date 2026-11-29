@@ -1034,10 +1034,14 @@
 
         const DEFAULT_SEED_USERS = [
             { id: 'dev_0', name: 'Satish Kumar (Dev)', username: 'developer', password: 'devpassword', role: 'developer', email: 'developer@clickfactory.com', wallet: 0, excessSpent: 0 },
-            { id: 'admin_1', name: 'Studio Admin', username: 'admin', password: 'adminpassword', role: 'admin', email: 'admin@clickfactory.com', wallet: 0, excessSpent: 0 },
-            { id: 'user_1', name: 'Rohan Verma', username: 'user1', password: 'password', role: 'user', email: 'rohan@clickfactory.com', wallet: 5000, excessSpent: 0 },
-            { id: 'user_2', name: 'Ananya Sharma', username: 'user2', password: 'password', role: 'user', email: 'ananya@clickfactory.com', wallet: 3500, excessSpent: 0 }
+            { id: 'admin_1', name: 'Studio Admin', username: 'admin', password: 'adminpassword', role: 'admin', email: 'admin@clickfactory.com', wallet: 0, excessSpent: 0 }
         ];
+
+        const isDemoUser = (u) => Boolean(u && (
+            u.id === 'user1' || u.id === 'user2' ||
+            (u.username && ['user1', 'user2'].includes(u.username.toLowerCase())) ||
+            (u.name && ['rohan verma', 'ananya sharma'].includes(u.name.toLowerCase()))
+        ));
 
         const isDeveloper = (u) => Boolean(u && u.role === 'developer');
         const isAdminOrDev = (u) => Boolean(u && (u.role === 'admin' || u.role === 'developer'));
@@ -1091,38 +1095,39 @@
                 };
             }
             if (!store.users) store.users = {};
+            Object.keys(store.users).forEach(k => {
+                if (isDemoUser(store.users[k])) delete store.users[k];
+            });
             DEFAULT_SEED_USERS.forEach(u => {
                 if (!store.users[u.id]) store.users[u.id] = { ...u };
             });
 
-            function saveStore() {
-                lsSet(LOCAL_DATA_STORAGE_KEY, JSON.stringify(store));
-            }
-            function notify(colName) {
-                const docs = Object.entries(store[colName] || {}).map(([id, data]) => ({
-                    id,
-                    data: () => ({ ...data })
-                }));
-                (listeners[colName] || []).forEach(cb => {
-                    try { cb({ docs, empty: docs.length === 0, metadata: { fromCache: false } }); } catch (e) { }
-                });
-            }
+            const saveStore = () => lsSet(LOCAL_DATA_STORAGE_KEY, JSON.stringify(store));
+            const notify = (colName) => {
+                const items = Object.values(store[colName] || {});
+                const snap = {
+                    empty: items.length === 0,
+                    docs: items.map(item => ({ id: item.id, data: () => ({ ...item }) }))
+                };
+                (listeners[colName] || []).forEach(fn => { try { fn(snap); } catch (e) { } });
+            };
+            saveStore();
 
             return {
-                db: { _isLocal: true },
-                storage: { _isLocal: true },
+                db: { _local: true },
+                storage: { _local: true },
                 collection: (_db, name) => ({ _col: name }),
                 doc: (_db, colName, id) => ({ _col: colName, _id: id }),
                 getDocs: async (colRef) => {
-                    const docs = Object.entries(store[colRef._col] || {}).map(([id, data]) => ({
-                        id,
-                        data: () => ({ ...data })
-                    }));
-                    return { docs, empty: docs.length === 0 };
+                    const items = Object.values(store[colRef._col] || {});
+                    return {
+                        empty: items.length === 0,
+                        docs: items.map(item => ({ id: item.id || '', data: () => ({ ...item }) }))
+                    };
                 },
                 setDoc: async (docRef, data, opts) => {
                     if (!store[docRef._col]) store[docRef._col] = {};
-                    store[docRef._col][docRef._id] = opts && opts.merge
+                    store[docRef._col][docRef._id] = (opts && opts.merge)
                         ? { ...(store[docRef._col][docRef._id] || {}), ...data }
                         : { ...data };
                     saveStore();
@@ -2221,7 +2226,7 @@
             const { db, collection, onSnapshot, doc, setDoc, deleteDoc } = window.FB;
 
             window.activeUnsubscribers.push(onSnapshot(collection(db, 'users'), (snapshot) => {
-                const fetchedUsers = snapshot.docs.map(docSnap => docSnap.data());
+                const fetchedUsers = snapshot.docs.map(docSnap => docSnap.data()).filter(u => !isDemoUser(u));
                 if (fetchedUsers.length > 0) {
                     state.users = fetchedUsers;
                     if (state.currentUser) {
@@ -2364,7 +2369,7 @@
                     getDocs(collection(db, 'settings'))
                 ]);
 
-                const fetchedUsers = usersSnap.docs.map(d => d.data());
+                const fetchedUsers = usersSnap.docs.map(d => d.data()).filter(u => !isDemoUser(u));
                 if (fetchedUsers.length > 0) {
                     state.users = fetchedUsers;
                     if (state.currentUser) {
@@ -7088,6 +7093,11 @@
                 }
                 await setDoc(doc(db, 'settings', 'admin_pass'), { password: 'adminpassword' });
             } else {
+                for (const d of usersSnap.docs) {
+                    if (isDemoUser({ id: d.id, ...d.data() })) {
+                        deleteDoc(doc(db, 'users', d.id)).catch(() => { });
+                    }
+                }
                 const existingIds = new Set(usersSnap.docs.map(d => d.id));
                 const existingUsernames = new Set(usersSnap.docs.map(d => (d.data().username || '').toLowerCase()));
                 for (const u of DEFAULT_SEED_USERS) {
