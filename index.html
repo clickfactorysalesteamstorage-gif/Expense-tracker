@@ -3396,15 +3396,15 @@
             return `
                 <div class="space-y-3.5 w-full max-w-full">
                     <div class="liquid-hero-card rounded-[26px] p-4 sm:p-5 text-white relative overflow-hidden w-full">
-                        <div class="relative flex items-center justify-between gap-2.5">
-                            <div class="min-w-0 flex-1 overflow-hidden">
-                                <div class="inline-flex items-center gap-1.5 max-w-full px-2.5 py-0.5 rounded-full bg-white/10 border border-white/15 text-[9px] sm:text-[9.5px] font-semibold uppercase tracking-[0.08em] text-indigo-100/90 mb-1.5">
+                        <div class="relative flex items-stretch justify-between gap-3">
+                            <div class="min-w-0 flex-1 overflow-hidden flex flex-col justify-between py-0.5">
+                                <div class="inline-flex items-center self-start gap-1.5 max-w-full px-2.5 py-1 rounded-full bg-white/10 border border-white/15 text-[9px] sm:text-[9.5px] font-semibold uppercase tracking-[0.08em] text-indigo-100/90">
                                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
                                     <span class="truncate">${isAdmin ? 'Total Filtered Expenses' : 'My Total Expenses'}</span>
                                 </div>
-                                <h2 class="text-xl sm:text-3xl font-bold tracking-tight tabular-nums text-white truncate leading-tight">${formatCurrency(totalAmount)}</h2>
+                                <h2 class="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-white truncate leading-none mt-2.5">${formatCurrency(totalAmount)}</h2>
                             </div>
-                            <div class="shrink-0">
+                            <div class="shrink-0 flex items-center">
                                 ${(() => {
                                     const buckets = AUTO_CATEGORY_GROUPS.map(g => ({ ...g, color: g.ringColor, amount: 0 }));
                                     const bMap = Object.fromEntries(buckets.map(b => [b.key, b]));
@@ -3428,20 +3428,20 @@
                                         ? `<div class="text-[9px] text-indigo-200/75 font-semibold leading-none">No data</div>`
                                         : topTwo.map((seg, i) => {
                                             const pct = totalAmount > 0 ? Math.round((seg.amount / totalAmount) * 100) : 0;
-                                            return `<div class="flex items-center gap-1 ${seg.text} font-semibold leading-none ${i > 0 ? 'mt-1' : ''}"><span class="w-1.5 h-1.5 rounded-full ${seg.dot} shrink-0"></span><span class="truncate">${seg.key} ${pct}%</span></div>`;
+                                            return `<div class="flex items-center gap-1 ${seg.text} font-semibold leading-none ${i > 0 ? 'mt-1.5' : ''}"><span class="w-1.5 h-1.5 rounded-full ${seg.dot} shrink-0"></span><span class="truncate">${seg.key} ${pct}%</span></div>`;
                                         }).join('');
                                     return `
-                                    <button type="button" onclick="openHomeExpenseChartModal()" class="inline-flex items-center gap-2 bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 transition border border-white/15 rounded-2xl px-2 py-2 shrink-0 text-left cursor-pointer" title="Tap for auto-detected expense category chart">
-                                        <div class="relative w-10 h-10 shrink-0 flex items-center justify-center">
-                                            <svg class="w-10 h-10 block drop-shadow-sm" viewBox="0 0 44 44" aria-hidden="true">
+                                    <button type="button" onclick="openHomeExpenseChartModal()" class="inline-flex items-center gap-2.5 bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 transition border border-white/15 rounded-2xl px-3 py-2.5 shrink-0 text-left cursor-pointer" title="Tap for auto-detected expense category chart">
+                                        <div class="relative w-11 h-11 shrink-0 flex items-center justify-center">
+                                            <svg class="w-11 h-11 block drop-shadow-sm" viewBox="0 0 44 44" aria-hidden="true">
                                                 <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="${sw}"></circle>
                                                 ${ringArcs}
                                             </svg>
-                                            <span class="absolute inset-0 flex items-center justify-center text-[8.5px] font-bold text-white tabular-nums leading-none pointer-events-none">${filtered.length}</span>
+                                            <span class="absolute inset-0 flex items-center justify-center text-[9px] font-bold text-white tabular-nums leading-none pointer-events-none">${filtered.length}</span>
                                         </div>
-                                        <div class="text-[9px] min-w-[52px] pr-0.5 tabular-nums flex flex-col justify-center">
+                                        <div class="text-[9.5px] min-w-[68px] tabular-nums flex flex-col justify-center">
                                             ${legendHtml}
-                                            <div class="text-[8.5px] text-indigo-200/80 font-medium leading-none mt-1.5 flex items-center gap-1"><span>Chart</span><i class="fa-solid fa-chevron-right text-[7px]"></i></div>
+                                            <div class="text-[9px] text-indigo-200/80 font-medium leading-none mt-1.5 flex items-center gap-1"><span>Chart</span><i class="fa-solid fa-chevron-right text-[7px]"></i></div>
                                         </div>
                                     </button>`;
                                 })()}
@@ -3457,27 +3457,27 @@
                         </div>
                         ` : ''}
 
-                        <div class="relative grid grid-cols-2 gap-2.5 mt-3">
-                            <div class="bg-white/[0.07] rounded-2xl p-2.5 sm:p-3 min-w-0 border border-white/[0.12] flex items-center gap-2.5">
-                                <div class="w-8 h-8 rounded-xl bg-amber-400/20 border border-amber-200/25 text-amber-200 flex items-center justify-center shrink-0">
+                        <div class="relative grid grid-cols-2 gap-3 mt-3.5">
+                            <div class="bg-white/[0.07] rounded-2xl p-3 min-w-0 border border-white/[0.12] flex items-center gap-2.5">
+                                <div class="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-200/25 text-amber-200 flex items-center justify-center shrink-0">
                                     <i class="fa-solid fa-briefcase text-xs"></i>
                                 </div>
                                 <div class="min-w-0 flex-1">
                                     <div class="flex items-center justify-between gap-1">
-                                        <span class="text-[10.5px] font-medium text-indigo-100/75 truncate">Office</span>
-                                        ${totalAmount > 0 ? `<span class="text-[9.5px] font-semibold text-amber-200/90 tabular-nums">${Math.round((officeTotal / totalAmount) * 100)}%</span>` : ''}
+                                        <span class="text-[11px] font-medium text-indigo-100/75 truncate">Office</span>
+                                        ${totalAmount > 0 ? `<span class="text-[10px] font-semibold text-amber-200/90 tabular-nums">${Math.round((officeTotal / totalAmount) * 100)}%</span>` : ''}
                                     </div>
                                     <p class="font-bold text-xs sm:text-sm tabular-nums text-white break-all mt-0.5">${formatCurrency(officeTotal)}</p>
                                 </div>
                             </div>
-                            <div class="bg-white/[0.07] rounded-2xl p-2.5 sm:p-3 min-w-0 border border-white/[0.12] flex items-center gap-2.5">
-                                <div class="w-8 h-8 rounded-xl bg-indigo-400/20 border border-indigo-200/25 text-indigo-200 flex items-center justify-center shrink-0">
+                            <div class="bg-white/[0.07] rounded-2xl p-3 min-w-0 border border-white/[0.12] flex items-center gap-2.5">
+                                <div class="w-9 h-9 rounded-xl bg-indigo-400/20 border border-indigo-200/25 text-indigo-200 flex items-center justify-center shrink-0">
                                     <i class="fa-solid fa-clapperboard text-xs"></i>
                                 </div>
                                 <div class="min-w-0 flex-1">
                                     <div class="flex items-center justify-between gap-1">
-                                        <span class="text-[10.5px] font-medium text-indigo-100/75 truncate">Shoot</span>
-                                        ${totalAmount > 0 ? `<span class="text-[9.5px] font-semibold text-indigo-200/90 tabular-nums">${Math.round((shootTotal / totalAmount) * 100)}%</span>` : ''}
+                                        <span class="text-[11px] font-medium text-indigo-100/75 truncate">Shoot</span>
+                                        ${totalAmount > 0 ? `<span class="text-[10px] font-semibold text-indigo-200/90 tabular-nums">${Math.round((shootTotal / totalAmount) * 100)}%</span>` : ''}
                                     </div>
                                     <p class="font-bold text-xs sm:text-sm tabular-nums text-white break-all mt-0.5">${formatCurrency(shootTotal)}</p>
                                 </div>
@@ -4588,11 +4588,6 @@
                                     <span class="truncate">Admin Summary</span>
                                 </div>
                                 <h2 class="text-2xl sm:text-3xl font-bold tracking-tight tabular-nums text-white break-all leading-none">${formatCurrency(grandTotal)}</h2>
-                                <div class="mt-2.5">
-                                    <button onclick="exportAllCSV()" class="bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-50 text-[10.5px] font-semibold px-3 py-1.5 rounded-xl border border-emerald-300/30 shadow-sm transition inline-flex items-center space-x-1.5">
-                                        <i class="fa-solid fa-file-arrow-down text-[10px] text-emerald-300"></i><span>Export All + Bills</span>
-                                    </button>
-                                </div>
                             </div>
                             <div class="shrink-0">
                                 ${(() => {
@@ -4691,12 +4686,18 @@
                 const data = monthlyMap[monthKey];
                 return `
                                 <div class="ios-glass-card rounded-2xl p-3.5 sm:p-4 shadow-sm hover:shadow-md transition-all duration-200 relative overflow-hidden space-y-2.5 w-full mt-2 border-l-[3.5px] border-l-teal-500">
-                                    <div class="flex items-center justify-between">
-                                        <div class="flex items-center space-x-2.5 min-w-0 pr-2">
+                                    <div class="flex items-center justify-between gap-2">
+                                        <div class="flex items-center space-x-2.5 min-w-0 flex-1">
                                             <div class="w-8 h-8 rounded-xl bg-teal-500/12 text-teal-600 dark:text-teal-300 border border-teal-400/25 flex items-center justify-center text-xs shrink-0"><i class="fa-solid fa-calendar-days"></i></div>
                                             <h4 class="font-semibold text-sm text-slate-900 dark:text-white truncate">${formatMonthName(monthKey)}</h4>
                                         </div>
-                                        <span class="text-[10.5px] font-semibold bg-slate-900/[0.04] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 px-2.5 py-0.5 rounded-md shrink-0 border border-slate-200/60 dark:border-white/[0.08]">${data.count} Expenses</span>
+                                        <div class="flex items-center gap-1.5 shrink-0">
+                                            <span class="text-[10.5px] font-semibold bg-slate-900/[0.04] dark:bg-white/[0.06] text-slate-600 dark:text-slate-300 px-2.5 py-0.5 rounded-md border border-slate-200/60 dark:border-white/[0.08]">${data.count} Expenses</span>
+                                            <button type="button" onclick="exportMonthCSV('${escapeHtml(monthKey)}')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-500/10 dark:bg-indigo-400/15 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 border border-indigo-500/25 text-[10.5px] font-semibold transition" title="Export ${escapeHtml(formatMonthName(monthKey))} CSV + Bills">
+                                                <i class="fa-solid fa-download text-[9.5px]"></i>
+                                                <span>CSV + Bills</span>
+                                            </button>
+                                        </div>
                                     </div>
                                     <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-200/50 dark:border-white/[0.07]">
                                         <div class="bg-slate-900/[0.025] dark:bg-white/[0.03] p-2 rounded-xl text-center min-w-0 border border-slate-200/50 dark:border-white/[0.06]"><span class="text-[9.5px] uppercase font-semibold text-slate-400 block mb-0.5 truncate">Office</span><span class="font-bold text-xs tabular-nums text-slate-800 dark:text-slate-200 break-all block">${formatCurrency(data.office)}</span></div>
@@ -6272,6 +6273,13 @@
             if (!isAdminOrDev(state.currentUser) && userId !== state.currentUser.id) return;
             const userName = uName(userId) || 'user';
             downloadCSV(state.expenses.filter(e => e.userId === userId), `${userName.replace(/\s+/g, '_')}_expenses.csv`);
+        }
+
+        function exportMonthCSV(monthKey) {
+            if (!isAdminOrDev(state.currentUser)) return;
+            const records = state.expenses.filter(e => (e.date ? e.date.substring(0, 7) : 'Unknown') === monthKey);
+            const label = formatMonthName(monthKey).replace(/\s+/g, '_');
+            downloadCSV(records, `${label}_expenses.csv`);
         }
 
         function exportFilteredCSV() {
