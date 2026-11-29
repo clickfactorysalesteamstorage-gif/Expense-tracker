@@ -2100,17 +2100,14 @@
                     ? `System (${state.darkMode ? 'Dark' : 'Light'})`
                     : state.themeMode;
             }
-            const activeColors = {
-                light: 'text-amber-600',
-                dark: 'text-indigo-500 dark:text-indigo-400',
-                system: 'text-indigo-600 dark:text-indigo-400'
-            };
             ['light', 'dark', 'system'].forEach(mode => {
                 const btn = document.getElementById(`theme-btn-${mode}`);
                 if (!btn) return;
                 const isActive = state.themeMode === mode;
-                btn.className = `py-2.5 px-3 rounded-xl text-xs font-semibold flex items-center justify-center space-x-1.5 transition ${isActive ? `bg-white dark:bg-slate-900 ${activeColors[mode]} shadow-sm border border-slate-200/50 dark:border-slate-700` : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}`;
+                btn.className = `liquid-sub-btn ${isActive ? 'is-active' : ''}`;
+                btn.setAttribute('aria-selected', String(isActive));
             });
+            syncAppearanceBubble(true);
         }
 
         function setThemeMode(mode) {
@@ -4570,7 +4567,7 @@
                         <i class="fa-regular fa-bell text-sm"></i>
                         ${unreadCount > 0 ? `<span class="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center shadow">${unreadCount}</span>` : ''}
                     </button>
-                    <button type="button" onclick="handleLogout()" class="w-9 h-9 rounded-2xl bg-rose-50/90 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-200/70 dark:border-rose-800/70 active:scale-95 transition" title="Sign Out">
+                    <button type="button" onclick="confirmLogout()" class="w-9 h-9 rounded-2xl bg-rose-50/90 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center border border-rose-200/70 dark:border-rose-800/70 active:scale-95 transition" title="Sign Out">
                         <i class="fa-solid fa-arrow-right-from-bracket text-xs"></i>
                     </button>
                 </div>
@@ -4727,17 +4724,29 @@
             }
             const reqId = 'req_' + Date.now();
             const { db, doc, setDoc } = window.FB;
-            await setDoc(doc(db, 'passwordRequests', reqId), {
-                id: reqId,
-                userId: user.id,
-                userName: user.name,
-                username: user.username,
-                status: 'pending',
-                timestamp: new Date().toISOString()
-            });
-            state.authView = 'login';
-            showToast('Password reset request sent to Admin!', 'success');
-            render();
+            try {
+                await setDoc(doc(db, 'passwordRequests', reqId), {
+                    id: reqId,
+                    userId: user.id,
+                    userName: user.name,
+                    username: user.username,
+                    status: 'pending',
+                    timestamp: new Date().toISOString()
+                });
+                state.authView = 'login';
+                render();
+                showToast('Password reset request sent to admin!', 'success');
+            } catch (err) {
+                showToast('Failed to send reset request.', 'error');
+            }
+        }
+
+        function confirmLogout() {
+            showConfirmModal(
+                'Sign Out',
+                'Are you sure you want to sign out of your account?',
+                () => handleLogout()
+            );
         }
 
         function handleLogout() {
