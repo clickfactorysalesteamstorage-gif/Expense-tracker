@@ -2220,29 +2220,56 @@
             if (!window.FB) return;
             if (window.__listenersStarted) return;
             window.__listenersStarted = true;
-            const { db, collection, onSnapshot, doc, setDoc, deleteDoc } = window.FB;
+            const { db, collection, getDocs, onSnapshot, doc, setDoc, deleteDoc } = window.FB;
 
-            window.activeUnsubscribers.push(onSnapshot(collection(db, 'users'), (snapshot) => {
+            window.activeUnsubscribers.push(onSnapshot(collection(db, 'users'), async (snapshot) => {
                 const fetchedUsers = snapshot.docs.map(docSnap => docSnap.data()).filter(u => !isDemoUser(u));
+                const isFromCache = Boolean(snapshot.metadata && snapshot.metadata.fromCache);
                 if (fetchedUsers.length > 0) {
-                    state.users = fetchedUsers;
+                    const mergedUsers = [...fetchedUsers];
+                    if (state.currentUser && !mergedUsers.some(u =>
+                        u.id === state.currentUser.id ||
+                        (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
+                    )) {
+                        mergedUsers.push({ ...state.currentUser });
+                    }
+                    state.users = mergedUsers;
+
                     if (state.currentUser) {
-                        const freshUser = state.users.find(u =>
+                        const freshUser = fetchedUsers.find(u =>
                             u.id === state.currentUser.id ||
                             (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
                         );
                         if (freshUser) {
                             state.currentUser = freshUser;
                             persistCurrentUser(freshUser);
-                        } else if (!DEFAULT_SEED_USERS.some(s => s.id === state.currentUser.id)) {
-                            forceLogoutDeletedUser();
-                            showToast('Your account was removed by an administrator.', 'error');
-                            render();
-                            return;
+                        } else if (
+                            !isFromCache &&
+                            initialSyncFlags.users &&
+                            fetchedUsers.length > DEFAULT_SEED_USERS.length &&
+                            !DEFAULT_SEED_USERS.some(s =>
+                                s.id === state.currentUser.id ||
+                                (s.username && state.currentUser.username && s.username.toLowerCase() === state.currentUser.username.toLowerCase())
+                            )
+                        ) {
+                            try {
+                                const verifySnap = await getDocs(collection(db, 'users'));
+                                const verifiedUsers = verifySnap.docs.map(d => d.data()).filter(u => !isDemoUser(u));
+                                const stillExists = verifiedUsers.some(u =>
+                                    u.id === state.currentUser.id ||
+                                    (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
+                                );
+                                if (!stillExists && verifiedUsers.length > DEFAULT_SEED_USERS.length) {
+                                    forceLogoutDeletedUser();
+                                    showToast('Your account was removed by an administrator.', 'error');
+                                    render();
+                                    return;
+                                }
+                            } catch (e) { }
                         }
                     }
                 }
-                initialSyncFlags.users = true;
+                if (!isFromCache) initialSyncFlags.users = true;
                 if (state.isDbLoading) checkInitialSyncComplete(); else softRender();
             }, () => {
                 initialSyncFlags.users = true;
