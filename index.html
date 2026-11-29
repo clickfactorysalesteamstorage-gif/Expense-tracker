@@ -3254,47 +3254,129 @@
             const user = state.users.find(u => u.id === userId);
             if (!user) return;
             const isDev = isDeveloper(state.currentUser);
-            const inputCls = 'w-full px-4 py-3 bg-slate-50/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-2xl text-sm text-slate-900 dark:text-white';
-            const lbl = 'block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1';
+            const inputCls = 'w-full px-4 py-3 bg-slate-50/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-2xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition';
+            const pwCls = 'w-full pl-4 pr-12 py-3 bg-slate-50/80 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700 rounded-2xl text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-indigo-500 transition';
+            const lbl = 'block text-xs font-semibold text-slate-700 dark:text-slate-300 uppercase tracking-wider mb-1.5';
             const root = document.getElementById('modal-root');
             root.innerHTML = `
-                <div class="fixed inset-0 z-[60] bg-slate-950/65 backdrop-blur-md flex items-center justify-center p-4">
-                    <div class="ios-glass-modal rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4">
-                        <div class="flex items-center justify-between">
-                            <h3 class="font-bold text-base text-slate-900 dark:text-white">Edit User</h3>
-                            <button onclick="closeModal()" class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark"></i></button>
+                <div class="fixed inset-0 z-[60] bg-slate-950/65 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
+                    <div class="ios-glass-modal rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto no-scrollbar">
+                        <div class="flex items-center justify-between pb-2 border-b border-slate-200/70 dark:border-slate-800">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-9 h-9 rounded-2xl bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                                    <i class="fa-solid fa-user-shield text-sm"></i>
+                                </div>
+                                <div class="min-w-0">
+                                    <h3 class="font-bold text-base text-slate-900 dark:text-white truncate">Edit User &amp; Password</h3>
+                                    <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">@${escapeHtml(user.username)}</p>
+                                </div>
+                            </div>
+                            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition shrink-0">
+                                <i class="fa-solid fa-xmark text-sm"></i>
+                            </button>
                         </div>
                         <form onsubmit="handleEditUserSubmit(event, '${user.id}')" class="space-y-3.5 w-full">
-                            <div><label class="${lbl}">Full Name</label><input type="text" id="edit-user-name" value="${escapeHtml(user.name)}" required class="${inputCls}"></div>
-                            <div><label class="${lbl}">Reset Password (Optional)</label><input type="password" id="edit-user-password" placeholder="Leave blank to keep current" class="${inputCls}"></div>
+                            <div>
+                                <label class="${lbl}">Full Name</label>
+                                <input type="text" id="edit-user-name" value="${escapeHtml(user.name)}" required class="${inputCls}">
+                            </div>
                             <div>
                                 <label class="${lbl}">Role</label>
-                                <select id="edit-user-role" class="${inputCls}">
-                                    <option value="user" ${user.role === 'user' ? 'selected' : ''}>Regular User</option>
-                                    <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Administrator</option>
-                                    ${isDev ? `<option value="developer" ${user.role === 'developer' ? 'selected' : ''}>Developer</option>` : ''}
-                                </select>
+                                <div class="relative">
+                                    <select id="edit-user-role" class="${inputCls} pr-10">
+                                        <option value="user" ${user.role === 'user' ? 'selected' : ''}>Regular User</option>
+                                        <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Administrator</option>
+                                        ${isDev ? `<option value="developer" ${user.role === 'developer' ? 'selected' : ''}>Developer</option>` : ''}
+                                    </select>
+                                    <span class="pointer-events-none absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400">
+                                        <i class="fa-solid fa-chevron-down text-xs"></i>
+                                    </span>
+                                </div>
                             </div>
-                            <button type="submit" class="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold rounded-2xl shadow-md transition text-sm">Save Changes</button>
+                            <div class="pt-2 border-t border-slate-200/60 dark:border-slate-800 space-y-3">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase tracking-wider flex items-center gap-1.5">
+                                        <i class="fa-solid fa-key text-[11px]"></i>
+                                        <span>Reset Password</span>
+                                    </span>
+                                    <button type="button" onclick="generateRandomUserPassword()" class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1">
+                                        <i class="fa-solid fa-wand-magic-sparkles text-[10px]"></i>
+                                        <span>Generate</span>
+                                    </button>
+                                </div>
+                                <div>
+                                    <label class="${lbl}">New Password (Optional)</label>
+                                    <div class="relative w-full">
+                                        <input type="password" id="edit-user-password" placeholder="Leave blank to keep current" class="${pwCls}">
+                                        <button type="button" onclick="togglePasswordVisibility('edit-user-password', 'toggle-edit-pass-icon')" class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus:outline-none">
+                                            <i id="toggle-edit-pass-icon" class="fa-solid fa-eye text-sm"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div>
+                                    <label class="${lbl}">Confirm New Password</label>
+                                    <div class="relative w-full">
+                                        <input type="password" id="edit-user-confirm-password" placeholder="Re-enter new password" class="${pwCls}">
+                                        <button type="button" onclick="togglePasswordVisibility('edit-user-confirm-password', 'toggle-edit-confirm-icon')" class="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 focus:outline-none">
+                                            <i id="toggle-edit-confirm-icon" class="fa-solid fa-eye text-sm"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-2 gap-2.5 pt-2">
+                                <button type="button" onclick="closeModal()" class="py-3 px-4 rounded-2xl bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition">Cancel</button>
+                                <button type="submit" class="py-3 px-4 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white font-semibold rounded-2xl shadow-md transition text-xs flex items-center justify-center gap-1.5">
+                                    <i class="fa-solid fa-check"></i>
+                                    <span>Save Changes</span>
+                                </button>
+                            </div>
                         </form>
                     </div>
                 </div>
             `;
         }
 
+        function generateRandomUserPassword() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+            let pass = 'CF@';
+            for (let i = 0; i < 6; i++) {
+                pass += chars.charAt(Math.floor(Math.random() * chars.length));
+            }
+            const p1 = document.getElementById('edit-user-password');
+            const p2 = document.getElementById('edit-user-confirm-password');
+            const i1 = document.getElementById('toggle-edit-pass-icon');
+            const i2 = document.getElementById('toggle-edit-confirm-icon');
+            if (p1) { p1.value = pass; p1.type = 'text'; }
+            if (p2) { p2.value = pass; p2.type = 'text'; }
+            if (i1) i1.className = 'fa-solid fa-eye-slash text-sm';
+            if (i2) i2.className = 'fa-solid fa-eye-slash text-sm';
+            showToast('Generated strong password!', 'info');
+        }
+
         async function handleEditUserSubmit(e, userId) {
             e.preventDefault();
             const name = document.getElementById('edit-user-name').value.trim();
             const newPass = document.getElementById('edit-user-password').value;
+            const confirmPass = document.getElementById('edit-user-confirm-password')?.value || '';
             const role = document.getElementById('edit-user-role').value;
             if (!name) return;
+            if (newPass) {
+                if (newPass.length < 4) {
+                    showToast('Password must be at least 4 characters.', 'error');
+                    return;
+                }
+                if (newPass !== confirmPass) {
+                    showToast('Passwords do not match!', 'error');
+                    return;
+                }
+            }
             const updates = { name, role };
-            if (newPass && newPass.length >= 4) updates.password = newPass;
+            if (newPass) updates.password = newPass;
             const { db, doc, updateDoc } = window.FB;
             try {
                 await updateDoc(doc(db, 'users', userId), updates);
                 closeModal();
-                showToast('User updated successfully!', 'success');
+                showToast(newPass ? 'User & password updated successfully!' : 'User updated successfully!', 'success');
             } catch (err) {
                 showToast('Failed to update user.', 'error');
             }
@@ -5889,23 +5971,51 @@
             const pending = state.passwordRequests.filter(r => r.status === 'pending');
             return `
                 <div class="space-y-4 w-full max-w-full">
-                    <div class="px-1">
-                        <h2 class="text-base font-bold text-slate-900 dark:text-white">Password Reset Requests</h2>
-                        <p class="text-xs text-slate-500 dark:text-slate-400">${pending.length} pending request(s)</p>
+                    <div class="flex items-center justify-between px-1">
+                        <div>
+                            <h2 class="text-base font-bold text-slate-900 dark:text-white">Password Reset Requests</h2>
+                            <p class="text-xs text-slate-500 dark:text-slate-400">${pending.length} pending request(s)</p>
+                        </div>
+                        ${pending.length > 0 ? `
+                            <span class="px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[11px] font-bold">
+                                ${pending.length} Action Needed
+                            </span>
+                        ` : ''}
                     </div>
                     ${pending.length === 0 ? `
-                        <div class="ios-glass-card rounded-3xl p-8 text-center shadow-sm">
+                        <div class="ios-glass-card rounded-3xl p-8 text-center shadow-sm space-y-2">
+                            <div class="w-12 h-12 rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center mx-auto text-lg">
+                                <i class="fa-solid fa-shield-check"></i>
+                            </div>
+                            <h4 class="font-semibold text-sm text-slate-800 dark:text-slate-200">All Caught Up</h4>
                             <p class="text-xs text-slate-500">No pending password reset requests.</p>
                         </div>
                     ` : pending.map(req => `
-                        <div class="ios-glass-card rounded-3xl p-4 shadow-sm space-y-3">
-                            <div>
-                                <h4 class="font-bold text-sm text-slate-900 dark:text-white">${escapeHtml(req.userName)} (@${escapeHtml(req.username)})</h4>
-                                <p class="text-[11px] text-slate-400">${formatTimestamp(req.timestamp)}</p>
+                        <div class="ios-glass-card rounded-3xl p-4 sm:p-5 shadow-sm space-y-3.5 border-l-4 border-l-amber-500">
+                            <div class="flex items-start justify-between gap-3">
+                                <div class="flex items-center gap-3 min-w-0 flex-1">
+                                    <div class="w-10 h-10 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center font-bold text-sm shrink-0">
+                                        ${escapeHtml((req.userName || 'U').charAt(0).toUpperCase())}
+                                    </div>
+                                    <div class="min-w-0 flex-1">
+                                        <div class="flex items-center gap-1.5 flex-wrap">
+                                            <h4 class="font-bold text-sm text-slate-900 dark:text-white truncate">${escapeHtml(req.userName)}</h4>
+                                            <span class="px-2 py-0.5 text-[9.5px] font-bold rounded-full bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200/70 dark:border-amber-800/70">Pending</span>
+                                        </div>
+                                        <p class="text-xs text-slate-500 dark:text-slate-400 truncate">@${escapeHtml(req.username)}</p>
+                                        <p class="text-[10.5px] text-slate-400 mt-1"><i class="fa-regular fa-clock mr-1"></i>${formatTimestamp(req.timestamp)}</p>
+                                    </div>
+                                </div>
                             </div>
-                            <div class="flex items-center gap-2">
-                                <button type="button" onclick="openEditUserModal('${req.userId}'); resolvePasswordRequest('${req.id}');" class="flex-1 py-2 rounded-xl bg-indigo-600 text-white text-xs font-semibold">Reset Password</button>
-                                <button type="button" onclick="resolvePasswordRequest('${req.id}')" class="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-xs font-semibold">Dismiss</button>
+                            <div class="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-200/50 dark:border-slate-800">
+                                <button type="button" onclick="openEditUserModal('${req.userId}'); resolvePasswordRequest('${req.id}');" class="py-2.5 px-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white text-xs font-semibold shadow-sm flex items-center justify-center gap-1.5 transition">
+                                    <i class="fa-solid fa-key text-[11px]"></i>
+                                    <span>Reset Password</span>
+                                </button>
+                                <button type="button" onclick="resolvePasswordRequest('${req.id}')" class="py-2.5 px-3 rounded-2xl bg-slate-100/90 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-semibold border border-slate-200/70 dark:border-slate-700 flex items-center justify-center gap-1.5 transition">
+                                    <i class="fa-solid fa-xmark text-[11px]"></i>
+                                    <span>Dismiss</span>
+                                </button>
                             </div>
                         </div>
                     `).join('')}
