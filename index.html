@@ -5862,7 +5862,11 @@
                         };
                         await setDoc(doc(db, 'recycleBin', exp.id), recycleItem);
                         await deleteDoc(doc(db, 'expenses', exp.id));
-                        await refundExpenseToUserWallet(exp.userId, exp.amount, exp.title, exp.category);
+                        try {
+                            await refundExpenseToUserWallet(exp.userId, exp.amount, exp.title, exp.category);
+                        } catch (refundErr) {
+                            console.warn('Wallet refund skipped after expense delete:', refundErr);
+                        }
                         showToast('Moved to Recycle Bin.', 'success', async () => {
                             await restoreFromRecycleBin(exp.id);
                         });
