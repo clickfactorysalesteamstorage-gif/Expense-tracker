@@ -4635,10 +4635,10 @@
                                         return `${formatMonthName(mk)}: ${pct}% (${formatCurrency(val)})`;
                                     }).join(' • ');
                                     return `
-                                    <div class="flex items-center gap-2 bg-white/[0.08] border border-white/15 rounded-2xl px-2.5 py-2 shrink-0" title="${escapeHtml(tooltipText || 'Monthly Breakdown')}">
+                                    <button type="button" onclick="openHomeExpenseChartModal()" class="flex items-center gap-2 bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 transition border border-white/15 rounded-2xl px-2.5 py-2 shrink-0 text-left cursor-pointer" title="${escapeHtml(tooltipText || 'Monthly Breakdown')}">
                                         <svg class="w-10 h-10 shrink-0 drop-shadow-sm" viewBox="0 0 48 48" aria-hidden="true">${pieInner}</svg>
                                         <div class="text-[9px] leading-tight pr-0.5 tabular-nums">${legendHtml}</div>
-                                    </div>`;
+                                    </button>`;
                                 })()}
                             </div>
                         </div>
@@ -5033,7 +5033,7 @@
             if (!root) return;
 
             root.innerHTML = `
-                <div class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn">
+                <div class="fixed inset-0 z-[60] bg-slate-950/75 flex items-center justify-center p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
                     <div class="ios-glass-modal rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
                         <div class="flex items-center justify-between gap-2 shrink-0">
                             <div class="min-w-0 flex-1">
@@ -5111,7 +5111,7 @@
             `;
 
             if (unanalyzedCount > 0 && navigator.onLine) {
-                runAutoAiChartSync(filtered, false);
+                setTimeout(() => runAutoAiChartSync(filtered, false), 60);
             }
         }
 
@@ -5144,41 +5144,6 @@
                 // Silently fall back to built-in classification in background
             } finally {
                 isBackgroundAiRunning = false;
-            }
-        }
-
-        async function triggerAiExpenseRecategorize() {
-            const filtered = getFilteredExpenses();
-            if (filtered.length === 0) return;
-            await runAutoAiChartSync(filtered, true);
-        }
-
-        async function runAutoAiChartSync(filtered, forceReanalyze) {
-            const targetCount = forceReanalyze
-                ? filtered.length
-                : filtered.filter(e => !e.aiCategory && !state.aiCategoryCache[e.id]).length;
-            openHomeExpenseChartModal(true, 0);
-            try {
-                await analyzeExpensesWithAI(filtered, forceReanalyze);
-                const modalOpen = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
-                if (modalOpen) {
-                    openHomeExpenseChartModal(false, targetCount);
-                }
-                if (state.activeTab === 'home') {
-                    const temp = document.createElement('div');
-                    temp.innerHTML = renderHomeTab();
-                    const nextHero = temp.querySelector('.liquid-hero-card');
-                    const currHero = document.querySelector('#main-content .liquid-hero-card');
-                    if (currHero && nextHero) currHero.innerHTML = nextHero.innerHTML;
-                }
-            } catch (err) {
-                const modalOpen = Boolean(document.getElementById('modal-root')?.innerHTML.trim());
-                if (modalOpen) {
-                    openHomeExpenseChartModal(false, 0);
-                }
-                if (forceReanalyze) {
-                    showToast('Using built-in smart categorization (AI offline).', 'info');
-                }
             }
         }
 
@@ -5617,10 +5582,10 @@
                                         return `${formatMonthName(mk)}: ${pct}% (${formatCurrency(val)})`;
                                     }).join(' • ');
                                     return `
-                                    <div class="flex items-center gap-2 bg-white/[0.08] border border-white/15 rounded-2xl px-2.5 py-2 shrink-0" title="${escapeHtml(tooltipText || 'Monthly Breakdown')}">
+                                    <button type="button" onclick="openHomeExpenseChartModal()" class="flex items-center gap-2 bg-white/[0.08] hover:bg-white/[0.14] active:scale-95 transition border border-white/15 rounded-2xl px-2.5 py-2 shrink-0 text-left cursor-pointer" title="${escapeHtml(tooltipText || 'Monthly Breakdown')}">
                                         <svg class="w-10 h-10 shrink-0 drop-shadow-sm" viewBox="0 0 48 48" aria-hidden="true">${pieInner}</svg>
                                         <div class="text-[9px] leading-tight pr-0.5 tabular-nums">${legendHtml}</div>
-                                    </div>`;
+                                    </button>`;
                                 })()}
                             </div>
                         </div>
