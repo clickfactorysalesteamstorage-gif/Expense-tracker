@@ -1933,16 +1933,21 @@
         }
 
         async function requestSystemRingerPermission() {
+            if (isIosDevice() && !isStandalonePWA()) {
+                showToast('On iPhone/iPad: Tap Share → "Add to Home Screen" first to enable Push Notifications.', 'info');
+                return;
+            }
             if (!('Notification' in window)) {
                 showToast('System notifications are not supported on this browser.', 'error');
                 return;
             }
+            await initPushServiceWorker();
             const perm = await Notification.requestPermission();
             if (perm === 'granted') {
-                sendBrowserNotification('Click Factory Alerts Active', 'Notifications will now use your device system notification sound.', 'wallet_credit');
-                showToast('System notifications enabled!', 'success');
+                await sendBrowserNotification('Click Factory Alerts Active', 'Push notifications enabled for iOS & Android.', 'wallet_credit');
+                showToast('System push notifications enabled!', 'success');
             } else {
-                showToast('Permission denied in browser settings.', 'error');
+                showToast('Permission denied in browser/device settings.', 'error');
             }
             render();
         }
@@ -2160,16 +2165,67 @@
                 .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
         }
 
-        function sendBrowserNotification(title, body, type = 'wallet_credit') {
+        let swRegistration = null;
+
+        async function initPushServiceWorker() {
+            if (!('serviceWorker' in navigator)) return null;
+            try {
+                const swCode = [
+                    "self.addEventListener('install', function(e) { self.skipWaiting(); });",
+                    "self.addEventListener('activate', function(e) { e.waitUntil(self.clients.claim()); });",
+                    "self.addEventListener('push', function(e) {",
+                    "  var data = { title: 'Click Factory', body: 'New studio update' };",
+                    "  try { if (e.data) data = e.data.json(); } catch (err) { data.body = e.data ? e.data.text() : data.body; }",
+                    "  e.waitUntil(self.registration.showNotification(data.title || 'Click Factory', {",
+                    "    body: data.body || '',",
+                    "    icon: 'https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif',",
+                    "    badge: 'https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif',",
+                    "    vibrate: [150, 80, 150],",
+                    "    tag: 'cf-push-' + Date.now()",
+                    "  }));",
+                    "});",
+                    "self.addEventListener('notificationclick', function(e) {",
+                    "  e.notification.close();",
+                    "  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function(clients) {",
+                    "    if (clients.length > 0) return clients[0].focus();",
+                    "    return self.clients.openWindow('./');",
+                    "  }));",
+                    "});"
+                ].join('\n');
+                const blobUrl = URL.createObjectURL(new Blob([swCode], { type: 'application/javascript' }));
+                swRegistration = await navigator.serviceWorker.register(blobUrl);
+                return swRegistration;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        function isIosDevice() {
+            return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+        }
+
+        function isStandalonePWA() {
+            return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+        }
+
+        async function sendBrowserNotification(title, body, type = 'wallet_credit') {
             if (!state.soundEnabled) return;
             if (!('Notification' in window) || Notification.permission !== 'granted') return;
             const options = {
                 body: body,
                 icon: 'https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif',
+                badge: 'https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif',
                 vibrate: type === 'excess_spent' ? [200, 100, 250] : [150, 80, 150],
                 silent: false,
                 tag: 'cf-notif-' + Date.now()
             };
+            try {
+                const reg = swRegistration || (await navigator.serviceWorker?.getRegistration()) || (await initPushServiceWorker());
+                if (reg && typeof reg.showNotification === 'function') {
+                    await reg.showNotification(title, options);
+                    return;
+                }
+            } catch (e) { }
             try { new Notification(title, options); } catch (e) { }
         }
 
@@ -2220,23 +2276,15 @@
             if (!window.FB) return;
             if (window.__listenersStarted) return;
             window.__listenersStarted = true;
-            const { db, collection, getDocs, onSnapshot, doc, setDoc, deleteDoc } = window.FB;
+            const { db, collection, onSnapshot, doc, setDoc, deleteDoc } = window.FB;
 
-            window.activeUnsubscribers.push(onSnapshot(collection(db, 'users'), async (snapshot) => {
+            window.activeUnsubscribers.push(onSnapshot(collection(db, 'users'), (snapshot) => {
                 const fetchedUsers = snapshot.docs.map(docSnap => docSnap.data()).filter(u => !isDemoUser(u));
-                const isFromCache = Boolean(snapshot.metadata && snapshot.metadata.fromCache);
+                const isFromCache = Boolean(snapshot && snapshot.metadata && snapshot.metadata.fromCache);
                 if (fetchedUsers.length > 0) {
-                    const mergedUsers = [...fetchedUsers];
-                    if (state.currentUser && !mergedUsers.some(u =>
-                        u.id === state.currentUser.id ||
-                        (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
-                    )) {
-                        mergedUsers.push({ ...state.currentUser });
-                    }
-                    state.users = mergedUsers;
-
+                    state.users = fetchedUsers;
                     if (state.currentUser) {
-                        const freshUser = fetchedUsers.find(u =>
+                        const freshUser = state.users.find(u =>
                             u.id === state.currentUser.id ||
                             (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
                         );
@@ -2246,30 +2294,21 @@
                         } else if (
                             !isFromCache &&
                             initialSyncFlags.users &&
-                            fetchedUsers.length > DEFAULT_SEED_USERS.length &&
                             !DEFAULT_SEED_USERS.some(s =>
                                 s.id === state.currentUser.id ||
                                 (s.username && state.currentUser.username && s.username.toLowerCase() === state.currentUser.username.toLowerCase())
                             )
                         ) {
-                            try {
-                                const verifySnap = await getDocs(collection(db, 'users'));
-                                const verifiedUsers = verifySnap.docs.map(d => d.data()).filter(u => !isDemoUser(u));
-                                const stillExists = verifiedUsers.some(u =>
-                                    u.id === state.currentUser.id ||
-                                    (u.username && state.currentUser.username && u.username.toLowerCase() === state.currentUser.username.toLowerCase())
-                                );
-                                if (!stillExists && verifiedUsers.length > DEFAULT_SEED_USERS.length) {
-                                    forceLogoutDeletedUser();
-                                    showToast('Your account was removed by an administrator.', 'error');
-                                    render();
-                                    return;
-                                }
-                            } catch (e) { }
+                            forceLogoutDeletedUser();
+                            showToast('Your account was removed by an administrator.', 'error');
+                            render();
+                            return;
                         }
                     }
                 }
-                if (!isFromCache) initialSyncFlags.users = true;
+                if (!isFromCache) {
+                    initialSyncFlags.users = true;
+                }
                 if (state.isDbLoading) checkInitialSyncComplete(); else softRender();
             }, () => {
                 initialSyncFlags.users = true;
@@ -5224,38 +5263,49 @@
                 const catMeta = AUTO_CATEGORY_GROUPS.find(g => g.key === selectedCategoryKey) || AUTO_CATEGORY_GROUPS[AUTO_CATEGORY_GROUPS.length - 1];
                 const matching = filtered.filter(e => classifyExpenseFallback(e) === selectedCategoryKey);
                 const catTotal = matching.reduce((s, e) => s + Number(e.amount || 0), 0);
+                const catPct = grandTotal > 0 ? Math.round((catTotal / grandTotal) * 100) : 0;
 
                 root.innerHTML = `
-                    <div class="fixed inset-0 z-[60] bg-slate-950/70 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal()">
-                        <div class="ios-glass-modal rounded-3xl p-5 max-w-md w-full shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
-                            <div class="flex items-center justify-between shrink-0 pb-2 border-b border-slate-200/70 dark:border-slate-800">
-                                <button type="button" onclick="openHomeExpenseChartModal()" class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                                    <i class="fa-solid fa-arrow-left text-[10px]"></i><span>Back to Chart</span>
+                    <div class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
+                        <div class="ios-glass-modal rounded-t-[32px] sm:rounded-[32px] p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[88vh] flex flex-col border-t sm:border border-white/50 dark:border-white/15">
+                            <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden shrink-0"></div>
+
+                            <div class="flex items-center justify-between shrink-0">
+                                <button type="button" onclick="openHomeExpenseChartModal()" class="px-3 py-1.5 rounded-full bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition active:scale-95">
+                                    <i class="fa-solid fa-arrow-left text-[10px]"></i><span>All Categories</span>
                                 </button>
-                                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
+                                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-slate-800/90 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center transition">
                                     <i class="fa-solid fa-xmark text-xs"></i>
                                 </button>
                             </div>
-                            <div class="flex items-center justify-between shrink-0 px-1">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-9 h-9 rounded-2xl flex items-center justify-center text-white" style="background:${catMeta.color}">
-                                        <i class="fa-solid ${catMeta.icon} text-xs"></i>
-                                    </div>
-                                    <div>
-                                        <h3 class="font-bold text-sm text-slate-900 dark:text-white">${escapeHtml(catMeta.label)}</h3>
-                                        <p class="text-[11px] text-slate-500">${matching.length} item(s)</p>
-                                    </div>
-                                </div>
-                                <span class="font-bold text-base text-slate-900 dark:text-white">${formatCurrency(catTotal)}</span>
-                            </div>
-                            <div class="space-y-2.5 flex-1 overflow-y-auto no-scrollbar pr-0.5">
-                                ${matching.length === 0 ? `<p class="text-xs text-slate-500 text-center py-6">No expenses in this category.</p>` : matching.map(e => `
-                                    <div class="bg-slate-50/90 dark:bg-slate-800/70 rounded-2xl p-3 border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2">
-                                        <div class="min-w-0 flex-1">
-                                            <p class="font-semibold text-xs text-slate-900 dark:text-white truncate">${escapeHtml(e.title)}</p>
-                                            <p class="text-[10px] text-slate-500">${formatDate(e.date)}${e.userName ? ` • ${escapeHtml(e.userName)}` : ''}</p>
+
+                            <div class="rounded-3xl p-4 sm:p-5 text-white shrink-0 relative overflow-hidden shadow-lg" style="background: linear-gradient(135deg, ${catMeta.color}, #0f172a 140%)">
+                                <div class="flex items-center justify-between gap-3">
+                                    <div class="flex items-center gap-3 min-w-0">
+                                        <div class="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 flex items-center justify-center text-white shrink-0">
+                                            <i class="fa-solid ${catMeta.icon} text-base"></i>
                                         </div>
-                                        <span class="font-bold text-xs text-slate-900 dark:text-white shrink-0">${formatCurrency(e.amount)}</span>
+                                        <div class="min-w-0">
+                                            <span class="text-[10px] font-semibold uppercase tracking-widest text-white/75 block">Category Detail</span>
+                                            <h3 class="font-bold text-base sm:text-lg text-white truncate">${escapeHtml(catMeta.label)}</h3>
+                                        </div>
+                                    </div>
+                                    <span class="px-2.5 py-1 rounded-full bg-white/15 border border-white/20 text-xs font-extrabold tabular-nums shrink-0">${catPct}%</span>
+                                </div>
+                                <div class="mt-4 pt-3 border-t border-white/15 flex items-baseline justify-between gap-2">
+                                    <span class="text-xl sm:text-2xl font-extrabold tabular-nums tracking-tight">${formatCurrency(catTotal)}</span>
+                                    <span class="text-xs text-white/80 font-medium">${matching.length} ${matching.length === 1 ? 'expense' : 'expenses'}</span>
+                                </div>
+                            </div>
+
+                            <div class="space-y-2 flex-1 overflow-y-auto no-scrollbar pr-0.5">
+                                ${matching.length === 0 ? `<p class="text-xs text-slate-500 text-center py-8">No expenses in this category.</p>` : matching.map(e => `
+                                    <div class="bg-white/90 dark:bg-slate-800/70 rounded-2xl p-3.5 border border-slate-200/75 dark:border-white/[0.08] flex items-center justify-between gap-3">
+                                        <div class="min-w-0 flex-1">
+                                            <p class="font-semibold text-xs sm:text-sm text-slate-900 dark:text-white truncate">${escapeHtml(e.title)}</p>
+                                            <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">${formatDate(e.date)}${e.userName ? ` • ${escapeHtml(e.userName)}` : ''}${e.clientNamePlace ? ` • ${escapeHtml(e.clientNamePlace)}` : ''}</p>
+                                        </div>
+                                        <span class="font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums shrink-0">${formatCurrency(e.amount)}</span>
                                     </div>
                                 `).join('')}
                             </div>
@@ -5265,66 +5315,114 @@
                 return;
             }
 
-            const cx = 60, cy = 60, r = 44, sw = 12;
-            const circ = 2 * Math.PI * r;
-            const gap = activeSegs.length > 1 ? 4 : 0;
-            let offsetAcc = 0;
-            const ringSvg = grandTotal > 0 && activeSegs.length > 0
+            // Semicircular Arc Gauge Geometry (180-degree top arc)
+            const gx = 120, gy = 112, gr = 86, gsw = 16;
+            const halfCirc = Math.PI * gr;
+            const segGap = activeSegs.length > 1 ? 5 : 0;
+            let arcOffset = 0;
+            const gaugeArcs = grandTotal > 0 && activeSegs.length > 0
                 ? activeSegs.map(seg => {
-                    const rawLen = (seg.amount / grandTotal) * circ;
-                    const dashLen = Math.max(2, rawLen - gap);
-                    const arc = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${seg.color}" stroke-width="${sw}" stroke-linecap="round" stroke-dasharray="${dashLen.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offsetAcc).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"></circle>`;
-                    offsetAcc += rawLen;
-                    return arc;
+                    const rawLen = (seg.amount / grandTotal) * halfCirc;
+                    const dashLen = Math.max(3, rawLen - segGap);
+                    const el = `<path d="M ${gx - gr} ${gy} A ${gr} ${gr} 0 0 1 ${gx + gr} ${gy}" fill="none" stroke="${seg.ringColor}" stroke-width="${gsw}" stroke-linecap="round" stroke-dasharray="${dashLen.toFixed(2)} ${(halfCirc * 2).toFixed(2)}" stroke-dashoffset="${(-arcOffset).toFixed(2)}"></path>`;
+                    arcOffset += rawLen;
+                    return el;
                 }).join('')
-                : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(148,163,184,0.25)" stroke-width="${sw}"></circle>`;
+                : '';
 
-            const upcomingCount = filtered.filter(e => e.date && e.date > todayStr()).length;
+            const topCat = activeSegs[0] || null;
+            const activeCount = activeSegs.length;
+            const withBillsCount = filtered.filter(e => Boolean(e.billAttachment)).length;
 
             root.innerHTML = `
-                <div class="fixed inset-0 z-[60] bg-slate-950/70 flex items-center justify-center p-4" onclick="if(event.target===this) closeModal()">
-                    <div class="ios-glass-modal rounded-3xl p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[88vh] flex flex-col">
-                        <div class="flex items-center justify-between shrink-0">
-                            <div>
-                                <h3 class="font-bold text-base text-slate-900 dark:text-white">AI Expense Category Chart</h3>
-                                <p class="text-[11px] text-slate-500 dark:text-slate-400">Tap any category to view itemized expenses</p>
+                <div class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
+                    <div class="bg-white dark:bg-slate-900 rounded-t-[32px] sm:rounded-[32px] p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90vh] flex flex-col border-t sm:border border-slate-200 dark:border-white/15">
+                        <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden shrink-0"></div>
+
+                        <div class="flex items-center justify-between gap-2 shrink-0">
+                            <div class="flex items-center gap-2.5 min-w-0">
+                                <div class="w-9 h-9 rounded-2xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                                    <i class="fa-solid fa-chart-simple text-sm"></i>
+                                </div>
+                                <div class="min-w-0">
+                                    <h3 class="font-bold text-base sm:text-lg text-slate-900 dark:text-white tracking-tight truncate">Smart Spend Analytics</h3>
+                                    <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">AI-classified expense distribution</p>
+                                </div>
                             </div>
-                            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center">
+                            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center transition shrink-0">
                                 <i class="fa-solid fa-xmark text-xs"></i>
                             </button>
                         </div>
 
-                        <div class="flex items-center justify-center py-2 shrink-0">
-                            <div class="relative w-32 h-32 flex items-center justify-center">
-                                <svg class="w-32 h-32" viewBox="0 0 120 120">${ringSvg}</svg>
-                                <div class="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-                                    <span class="text-[10px] font-semibold text-slate-400 uppercase">Total</span>
-                                    <span class="text-xs font-bold text-slate-900 dark:text-white truncate max-w-[84px]">${formatCurrency(grandTotal)}</span>
-                                    ${upcomingCount > 0 ? `<span class="text-[9px] font-semibold text-sky-500 mt-0.5">${upcomingCount} upcoming</span>` : ''}
+                        <!-- Solid White Light / Dark Hero Card with Semicircular Gauge -->
+                        <div class="rounded-[26px] bg-white dark:from-[#13112b] dark:via-slate-900/95 dark:to-indigo-950/80 dark:bg-gradient-to-br border border-slate-200/80 dark:border-white/15 shadow-sm p-4 sm:p-5 shrink-0 relative overflow-hidden">
+                            <div class="relative flex flex-col items-center">
+                                <div class="relative w-full max-w-[240px] h-[126px] flex items-end justify-center">
+                                    <svg class="w-full h-full overflow-visible" viewBox="0 0 240 124">
+                                        <path d="M ${gx - gr} ${gy} A ${gr} ${gr} 0 0 1 ${gx + gr} ${gy}" fill="none" stroke="currentColor" class="text-slate-200 dark:text-white/10" stroke-width="${gsw}" stroke-linecap="round"></path>
+                                        ${gaugeArcs}
+                                    </svg>
+                                    <div class="absolute bottom-1 inset-x-0 flex flex-col items-center text-center px-6">
+                                        <span class="text-[9.5px] font-bold uppercase tracking-[0.16em] text-indigo-600/80 dark:text-indigo-200/75">Total Analyzed</span>
+                                        <span class="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate max-w-[165px] mt-0.5">${formatCurrency(grandTotal)}</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-slate-200/70 dark:border-white/10 text-center">
+                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
+                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">Entries</span>
+                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 block">${filtered.length}</span>
+                                </div>
+                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
+                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">Groups</span>
+                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 block">${activeCount}</span>
+                                </div>
+                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
+                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">With Bills</span>
+                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-300 mt-0.5 block truncate">${withBillsCount}</span>
                                 </div>
                             </div>
                         </div>
 
-                        <div class="space-y-2 flex-1 overflow-y-auto no-scrollbar pr-0.5">
+                        <div class="flex items-center justify-between px-1 shrink-0">
+                            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Categories</span>
+                            <span class="text-[11px] text-slate-400">Tap tile to view items</span>
+                        </div>
+
+                        <!-- 2-Column Bento Category Grid -->
+                        <div class="flex-1 overflow-y-auto no-scrollbar pr-0.5 bg-white dark:bg-transparent rounded-2xl">
                             ${activeSegs.length === 0 ? `
-                                <p class="text-xs text-slate-500 text-center py-4">No expense records to categorize.</p>
-                            ` : activeSegs.map(seg => `
-                                <button type="button" onclick="openHomeExpenseChartModal('${seg.key}')" class="w-full bg-slate-50/90 dark:bg-slate-800/70 hover:bg-indigo-50/70 dark:hover:bg-slate-800 p-3 rounded-2xl border border-slate-200/70 dark:border-slate-700 flex items-center justify-between gap-2.5 text-left transition">
-                                    <div class="flex items-center gap-2.5 min-w-0 flex-1">
-                                        <div class="w-8 h-8 rounded-xl flex items-center justify-center text-white shrink-0" style="background:${seg.color}">
-                                            <i class="fa-solid ${seg.icon} text-xs"></i>
-                                        </div>
-                                        <div class="min-w-0 flex-1">
-                                            <p class="font-semibold text-xs text-slate-900 dark:text-white truncate">${escapeHtml(seg.label)}</p>
-                                            <p class="text-[10px] text-slate-500">${seg.count} item(s) • ${seg.pct}%</p>
-                                        </div>
-                                    </div>
-                                    <div class="flex items-center gap-2 shrink-0">
-                                        <span class="font-bold text-xs text-slate-900 dark:text-white tabular-nums">${formatCurrency(seg.amount)}</span>
-                                        <i class="fa-solid fa-chevron-right text-[10px] text-slate-400"></i>
-                                    </div>
-                                </button>
-                            `).join('')}
+                                <div class="rounded-2xl p-6 text-center bg-white dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
+                                    <p class="text-xs text-slate-500 dark:text-slate-400">No expense records to categorize yet.</p>
+                                </div>
+                            ` : `
+                                <div class="grid grid-cols-2 gap-2.5 pb-1 bg-white dark:bg-transparent">
+                                    ${activeSegs.map(seg => `
+                                        <button type="button" onclick="openHomeExpenseChartModal('${seg.key}')" class="bg-white dark:bg-slate-800/75 hover:bg-slate-50 dark:hover:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.09] text-left transition active:scale-[0.97] flex flex-col justify-between gap-2.5 shadow-sm">
+                                            <div class="flex items-center justify-between gap-2">
+                                                <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style="background:${seg.color}1a; color:${seg.color}">
+                                                    <i class="fa-solid ${seg.icon} text-xs"></i>
+                                                </div>
+                                                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums" style="background:${seg.color}18; color:${seg.color}">${seg.pct}%</span>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <p class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">${escapeHtml(seg.label)}</p>
+                                                <p class="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums truncate mt-0.5">${formatCurrency(seg.amount)}</p>
+                                            </div>
+                                            <div class="space-y-1">
+                                                <div class="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-700/80 overflow-hidden">
+                                                    <div class="h-full rounded-full transition-all duration-500" style="width:${Math.max(6, seg.pct)}%; background:${seg.color}"></div>
+                                                </div>
+                                                <div class="flex items-center justify-between text-[10px] text-slate-400">
+                                                    <span>${seg.count} ${seg.count === 1 ? 'item' : 'items'}</span>
+                                                    <i class="fa-solid fa-arrow-up-right-from-square text-[8px]"></i>
+                                                </div>
+                                            </div>
+                                        </button>
+                                    `).join('')}
+                                </div>
+                            `}
                         </div>
                     </div>
                 </div>
@@ -5865,7 +5963,7 @@
                         try {
                             await refundExpenseToUserWallet(exp.userId, exp.amount, exp.title, exp.category);
                         } catch (refundErr) {
-                            console.warn('Wallet refund skipped after expense delete:', refundErr);
+                            console.warn('Wallet refund sync skipped after expense delete:', refundErr);
                         }
                         showToast('Moved to Recycle Bin.', 'success', async () => {
                             await restoreFromRecycleBin(exp.id);
@@ -6608,6 +6706,7 @@
 
         async function bootApp() {
             applyDockTransparency(state.dockAlpha);
+            initPushServiceWorker();
             if (!state.currentUser) {
                 const restored = await restoreSessionFromStorage();
                 if (restored) {
