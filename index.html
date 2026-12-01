@@ -2343,22 +2343,34 @@
 
             window.activeUnsubscribers.push(onSnapshot(collection(db, 'notifications'), (snapshot) => {
                 const allNotifs = snapshot.docs.map(docSnap => docSnap.data());
-                if (initialNotificationsLoaded && state.currentUser) {
+                const isFromCache = Boolean(snapshot && snapshot.metadata && snapshot.metadata.fromCache);
+                if (initialNotificationsLoaded && !isFromCache && state.currentUser) {
                     const isAdmin = isAdminOrDev(state.currentUser);
-                    allNotifs.forEach(n => {
-                        if (!knownNotificationIds.has(n.id)) {
-                            const isForMe = (isAdmin && n.recipientRole === 'admin') || (n.recipientId === state.currentUser.id);
-                            if (isForMe && !n.read) {
-                                const toastType = n.type === 'excess_spent' ? 'error' : 'success';
-                                sendBrowserNotification(n.title, n.message, n.type);
-                                playNotificationChime(n.type);
-                                showToast(`${n.title}: ${n.message}`, toastType);
-                            }
-                        }
+                    const newlyArrived = allNotifs.filter(n => {
+                        if (knownNotificationIds.has(n.id) || n.read) return false;
+                        const ageMs = n.timestamp ? (Date.now() - new Date(n.timestamp).getTime()) : 0;
+                        if (ageMs > 120000) return false;
+                        return (isAdmin && n.recipientRole === 'admin') || (n.recipientId === state.currentUser.id);
                     });
+                    if (newlyArrived.length > 2) {
+                        const latest = newlyArrived.sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))[0];
+                        const toastType = latest.type === 'excess_spent' ? 'error' : 'success';
+                        sendBrowserNotification(`${newlyArrived.length} New Alerts`, latest.message, latest.type);
+                        playNotificationChime(latest.type);
+                        showToast(`${newlyArrived.length} new alerts — Latest: ${latest.message}`, toastType);
+                    } else {
+                        newlyArrived.forEach(n => {
+                            const toastType = n.type === 'excess_spent' ? 'error' : 'success';
+                            sendBrowserNotification(n.title, n.message, n.type);
+                            playNotificationChime(n.type);
+                            showToast(`${n.title}: ${n.message}`, toastType);
+                        });
+                    }
                 }
-                knownNotificationIds = new Set(allNotifs.map(n => n.id));
-                initialNotificationsLoaded = true;
+                allNotifs.forEach(n => knownNotificationIds.add(n.id));
+                if (!isFromCache) {
+                    initialNotificationsLoaded = true;
+                }
                 state.notifications = allNotifs;
                 if (!state.isDbLoading) softRender();
             }, () => { }));
@@ -2524,6 +2536,9 @@
         function showToast(message, type = 'success', undoCallback = null) {
             const container = document.getElementById('toast-container');
             if (!container) return;
+            while (container.children.length >= 2) {
+                container.firstElementChild.remove();
+            }
             const toast = document.createElement('div');
 
             let bgStyle = 'bg-slate-900/95 text-white border-slate-700/80 shadow-slate-900/30';
