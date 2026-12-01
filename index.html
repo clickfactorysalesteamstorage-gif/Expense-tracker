@@ -1187,6 +1187,441 @@
         let initialNotificationsLoaded = false;
         let lastHapticAlphaStep = -1;
 
+        const initialSyncFlags = { users: false, expenses: false };
+
+        function checkInitialSyncComplete() {
+            if (initialSyncFlags.users && initialSyncFlags.expenses && state.isDbLoading) {
+                state.isDbLoading = false;
+                state.justFinishedLoading = true;
+                render();
+            }
+        }
+
+        function round2(n) {
+            return Math.round((Number(n) || 0) * 100) / 100;
+        }
+
+        function todayStr() {
+            const d = new Date();
+            const y = d.getFullYear();
+            const m = String(d.getMonth() + 1).padStart(2, '0');
+            const day = String(d.getDate()).padStart(2, '0');
+            return `${y}-${m}-${day}`;
+        }
+
+        function parseLocal(dateStr) {
+            if (!dateStr) return new Date();
+            const parts = String(dateStr).split('-');
+            if (parts.length === 3) {
+                return new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+            }
+            return new Date(dateStr);
+        }
+
+        function uName(userId) {
+            const u = (state.users || []).find(x => x.id === userId);
+            return u ? u.name : 'Unknown User';
+        }
+
+        function readSyncSession() {
+            try {
+                const raw = lsGet(LOCAL_STORAGE_KEY, null);
+                if (raw) {
+                    const parsed = JSON.parse(raw);
+                    if (parsed && parsed.id && !isDemoUser(parsed)) return parsed;
+                }
+            } catch (e) { }
+            try {
+                const match = document.cookie.match(new RegExp('(?:^|; )' + SESSION_COOKIE_KEY + '=([^;]*)'));
+                if (match && match[1]) {
+                    const parsed = JSON.parse(decodeURIComponent(match[1]));
+                    if (parsed && parsed.id && !isDemoUser(parsed)) return parsed;
+                }
+            } catch (e) { }
+            return null;
+        }
+
+        async function restoreSessionFromStorage() {
+            const syncUser = readSyncSession();
+            if (syncUser) return syncUser;
+            if (typeof indexedDB === 'undefined') return null;
+            return new Promise((resolve) => {
+                try {
+                    const req = indexedDB.open(SESSION_IDB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        if (!req.result.objectStoreNames.contains('session')) {
+                            req.result.createObjectStore('session');
+                        }
+                    };
+                    req.onsuccess = () => {
+                        try {
+                            const tx = req.result.transaction('session', 'readonly');
+                            const getReq = tx.objectStore('session').get('currentUser');
+                            getReq.onsuccess = () => {
+                                const val = getReq.result;
+                                resolve(val && val.id && !isDemoUser(val) ? val : null);
+                            };
+                            getReq.onerror = () => resolve(null);
+                        } catch (e) { resolve(null); }
+                    };
+                    req.onerror = () => resolve(null);
+                } catch (e) { resolve(null); }
+            });
+        }
+
+        function persistCurrentUser(user) {
+            if (!user || isDemoUser(user)) return;
+            const safeUser = { ...user };
+            const json = JSON.stringify(safeUser);
+            lsSet(LOCAL_STORAGE_KEY, json);
+            try {
+                document.cookie = `${SESSION_COOKIE_KEY}=${encodeURIComponent(json)}; path=/; max-age=2592000; SameSite=Lax`;
+            } catch (e) { }
+            if (typeof indexedDB !== 'undefined') {
+                try {
+                    const req = indexedDB.open(SESSION_IDB_NAME, 1);
+                    req.onupgradeneeded = () => {
+                        if (!req.result.objectStoreNames.contains('session')) {
+                            req.result.createObjectStore('session');
+                        }
+                    };
+                    req.onsuccess = () => {
+                        try {
+                            const tx = req.result.transaction('session', 'readwrite');
+                            tx.objectStore('session').put(safeUser, 'currentUser');
+                        } catch (e) { }
+                    };
+                } catch (e) { }
+            }
+        }
+
+        function clearPersistedUser() {
+            lsRemove(LOCAL_STORAGE_KEY);
+            try {
+                document.cookie = `${SESSION_COOKIE_KEY}=; path=/; max-age=0; SameSite=Lax`;
+            } catch (e) { }
+            if (typeof indexedDB !== 'undefined') {
+                try {
+                    const req = indexedDB.open(SESSION_IDB_NAME, 1);
+                    req.onsuccess = () => {
+                        try {
+                            const tx = req.result.transaction('session', 'readwrite');
+                            tx.objectStore('session').delete('currentUser');
+                        } catch (e) { }
+                    };
+                } catch (e) { }
+            }
+        }
+
+        function applyDockTransparency(alphaVal) {
+            const alpha = Math.min(0.90, Math.max(0.01, parseFloat(alphaVal) || 0.01));
+            state.dockAlpha = alpha;
+            const dock = document.getElementById('liquid-nav');
+            if (dock) {
+                const isDark = document.documentElement.classList.contains('dark');
+                dock.style.background = isDark
+                    ? `rgba(15, 23, 42, ${Math.min(0.92, alpha + 0.10).toFixed(2)})`
+                    : `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+            }
+        }
+
+        function handleDockAlphaChange(val) {
+            const alpha = Math.min(0.90, Math.max(0.01, parseFloat(val) || 0.01));
+            applyDockTransparency(alpha);
+            lsSet(DOCK_ALPHA_STORAGE_KEY, String(alpha));
+            const label = document.getElementById('dock-alpha-label');
+            if (label) label.textContent = `${Math.round(alpha * 100)}%`;
+            const step = Math.round(alpha * 20);
+            if (step !== lastHapticAlphaStep) {
+                triggerHaptic(6);
+                lastHapticAlphaStep = step;
+            }
+        }
+
+        function applyThemeMode(mode) {
+            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            const isDark = mode === 'dark' || (mode === 'system' && prefersDark);
+            state.darkMode = isDark;
+            if (isDark) {
+                document.documentElement.classList.add('dark');
+                document.getElementById('meta-theme-color')?.setAttribute('content', '#000000');
+            } else {
+                document.documentElement.classList.remove('dark');
+                document.getElementById('meta-theme-color')?.setAttribute('content', '#ffffff');
+            }
+            applyDockTransparency(state.dockAlpha);
+        }
+
+        function setThemeMode(mode) {
+            state.themeMode = mode;
+            lsSet(THEME_STORAGE_KEY, mode);
+            applyThemeMode(mode);
+            const lbl = document.getElementById('appearance-mode-label');
+            if (lbl) lbl.textContent = mode === 'system' ? `System (${state.darkMode ? 'Dark' : 'Light'})` : mode;
+            syncAppearanceBubble(true);
+        }
+
+        function toggleNotificationSound(e) {
+            if (e) e.stopPropagation();
+            state.soundEnabled = !state.soundEnabled;
+            lsSet(SOUND_STORAGE_KEY, String(state.soundEnabled));
+            showToast(state.soundEnabled ? 'Notification alerts enabled' : 'Notification alerts muted', 'info');
+            renderMainContentOnly();
+        }
+
+        async function requestSystemRingerPermission() {
+            if (isIosDevice() && !isStandalonePWA()) {
+                showToast('On iPhone/iPad: Tap Share → "Add to Home Screen" first to enable Push Notifications.', 'info');
+                return;
+            }
+            if (!('Notification' in window)) {
+                showToast('System notifications are not supported on this browser.', 'error');
+                return;
+            }
+            await initPushServiceWorker();
+            const perm = await Notification.requestPermission();
+            if (perm === 'granted') {
+                await sendBrowserNotification('Click Factory Alerts Active', 'Push notifications enabled for iOS & Android.', 'wallet_credit');
+                showToast('System push notifications enabled!', 'success');
+            } else {
+                showToast('Permission denied in browser/device settings.', 'error');
+            }
+            renderMainContentOnly();
+        }
+
+        function playNotificationChime(type = 'wallet_credit') {
+            if (!state.soundEnabled) return;
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                if (!AudioCtx) return;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(type === 'excess_spent' ? 520 : 780, ctx.currentTime);
+                gain.gain.setValueAtTime(0.08, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.26);
+            } catch (e) { }
+        }
+
+        async function adjustWallet(userId, delta) {
+            const { db, doc, runTransaction } = window.FB;
+            const amountDelta = round2(delta);
+            return await runTransaction(db, async (tx) => {
+                const userRef = doc(db, 'users', userId);
+                const snap = await tx.get(userRef);
+                if (!snap.exists()) return { wallet: 0, excessSpent: 0, excessCleared: 0, excessAdded: 0 };
+                const data = snap.data();
+                let wallet = round2(data.wallet || 0);
+                let excessSpent = round2(data.excessSpent || 0);
+                let excessCleared = 0;
+                let excessAdded = 0;
+
+                if (amountDelta > 0) {
+                    if (excessSpent > 0) {
+                        const settle = Math.min(excessSpent, amountDelta);
+                        excessSpent = round2(excessSpent - settle);
+                        excessCleared = settle;
+                        wallet = round2(wallet + (amountDelta - settle));
+                    } else {
+                        wallet = round2(wallet + amountDelta);
+                    }
+                } else if (amountDelta < 0) {
+                    const spend = Math.abs(amountDelta);
+                    if (wallet >= spend) {
+                        wallet = round2(wallet - spend);
+                    } else {
+                        const shortage = round2(spend - wallet);
+                        wallet = 0;
+                        excessSpent = round2(excessSpent + shortage);
+                        excessAdded = shortage;
+                    }
+                }
+
+                tx.update(userRef, { wallet, excessSpent });
+                return { wallet, excessSpent, excessCleared, excessAdded };
+            });
+        }
+
+        async function refundExpenseToUserWallet(userId, amount, title, category) {
+            const user = state.users.find(u => u.id === userId);
+            if (!user || isAdminOrDev(user)) return;
+            const amt = round2(amount);
+            if (amt <= 0) return;
+            const res = await adjustWallet(userId, amt);
+            const { db, doc, setDoc } = window.FB;
+            const txnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
+            await setDoc(doc(db, 'walletTransactions', txnId), {
+                id: txnId,
+                userId,
+                type: 'refund',
+                title: `Refund: ${title || category || 'Deleted Expense'}`,
+                subtitle: res.excessCleared > 0
+                    ? `Cleared ${formatCurrency(res.excessCleared)} excess + Refunded ${formatCurrency(round2(amt - res.excessCleared))} to wallet`
+                    : 'Expense deleted — balance restored to wallet',
+                amount: amt,
+                timestamp: new Date().toISOString(),
+                performedBy: state.currentUser ? state.currentUser.name : 'System'
+            });
+        }
+
+        function getWalletTxnTheme(t) {
+            if (t.type === 'excess_cleared') {
+                return {
+                    badge: 'Excess Cleared',
+                    sign: '+',
+                    icon: 'fa-scale-balanced',
+                    modalIcon: 'fa-scale-balanced',
+                    accentBorder: 'border-l-4 border-l-amber-500',
+                    iconWrap: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
+                    pillClass: 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+                    amountClass: 'text-amber-600 dark:text-amber-400',
+                    subClass: 'text-amber-700/90 dark:text-amber-300/90'
+                };
+            }
+            if (t.type === 'refund') {
+                return {
+                    badge: 'Undo / Refund',
+                    sign: '+',
+                    icon: 'fa-rotate-left',
+                    modalIcon: 'fa-rotate-left',
+                    accentBorder: 'border-l-4 border-l-sky-500',
+                    iconWrap: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
+                    pillClass: 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800',
+                    amountClass: 'text-sky-600 dark:text-sky-400',
+                    subClass: 'text-sky-700/90 dark:text-sky-300/90'
+                };
+            }
+            if (t.type === 'shortage') {
+                return {
+                    badge: 'Shortage',
+                    sign: '-',
+                    icon: 'fa-arrow-trend-down',
+                    modalIcon: 'fa-minus',
+                    accentBorder: 'border-l-4 border-l-rose-500',
+                    iconWrap: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
+                    pillClass: 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
+                    amountClass: 'text-rose-600 dark:text-rose-400',
+                    subClass: 'text-rose-700/90 dark:text-rose-300/90'
+                };
+            }
+            return {
+                badge: 'Top-Up',
+                sign: '+',
+                icon: 'fa-arrow-trend-up',
+                modalIcon: 'fa-plus',
+                accentBorder: 'border-l-4 border-l-emerald-500',
+                iconWrap: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
+                pillClass: 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
+                amountClass: 'text-emerald-600 dark:text-emerald-400',
+                subClass: 'text-emerald-700/90 dark:text-emerald-300/90'
+            };
+        }
+
+        function getActiveDriveToken() {
+            const s = state.appSettings || {};
+            if (s.gdriveSharedToken && (!s.gdriveSharedExpiry || Date.now() < Number(s.gdriveSharedExpiry))) {
+                return s.gdriveSharedToken;
+            }
+            return '';
+        }
+
+        function isGoogleDriveConfigured() {
+            const s = state.appSettings || {};
+            return Boolean(s.gdriveEnabled && ((s.gdriveBridgeUrl || '').trim() || getActiveDriveToken()));
+        }
+
+        function dataUrlToBlob(dataUrl) {
+            const parts = String(dataUrl).split(',');
+            const mimeMatch = parts[0].match(/:(.*?);/);
+            const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+            const raw = atob(parts[1] || '');
+            const arr = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+            return new Blob([arr], { type: mime });
+        }
+
+        async function uploadBillToGoogleDrive(dataUrl, fileName) {
+            const s = state.appSettings || {};
+            const base64Data = String(dataUrl).split(',')[1] || '';
+            if ((s.gdriveBridgeUrl || '').trim()) {
+                const res = await fetch(s.gdriveBridgeUrl.trim(), {
+                    method: 'POST',
+                    body: JSON.stringify({
+                        action: 'upload',
+                        folderId: s.gdriveFolderId || '',
+                        fileName,
+                        mimeType: 'image/jpeg',
+                        base64Data
+                    })
+                });
+                const json = await res.json();
+                if (!json || !json.ok) throw new Error(json?.error || 'Drive bridge upload failed');
+                return { url: json.url, driveFileId: json.fileId, webViewLink: json.webViewLink || json.url };
+            }
+            const token = getActiveDriveToken();
+            if (!token) throw new Error('Google Drive token unavailable');
+            const boundary = 'cf_boundary_' + Date.now();
+            const metadata = { name: fileName, mimeType: 'image/jpeg' };
+            if (s.gdriveFolderId) metadata.parents = [s.gdriveFolderId];
+            const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: image/jpeg\r\nContent-Transfer-Encoding: base64\r\n\r\n${base64Data}\r\n--${boundary}--`;
+            const upRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink', {
+                method: 'POST',
+                headers: {
+                    Authorization: `Bearer ${token}`,
+                    'Content-Type': `multipart/related; boundary=${boundary}`
+                },
+                body
+            });
+            if (!upRes.ok) throw new Error('Drive API upload failed (' + upRes.status + ')');
+            const fileMeta = await upRes.json();
+            return {
+                url: `https://lh3.googleusercontent.com/d/${fileMeta.id}=s1200`,
+                driveFileId: fileMeta.id,
+                webViewLink: fileMeta.webViewLink || `https://drive.google.com/file/d/${fileMeta.id}/view`
+            };
+        }
+
+        async function deleteBillFromGoogleDrive(driveFileId) {
+            if (!driveFileId) return;
+            const s = state.appSettings || {};
+            try {
+                if ((s.gdriveBridgeUrl || '').trim()) {
+                    await fetch(s.gdriveBridgeUrl.trim(), {
+                        method: 'POST',
+                        body: JSON.stringify({ action: 'delete', fileId: driveFileId })
+                    });
+                    return;
+                }
+                const token = getActiveDriveToken();
+                if (token) {
+                    await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}`, {
+                        method: 'DELETE',
+                        headers: { Authorization: `Bearer ${token}` }
+                    });
+                }
+            } catch (e) { }
+        }
+
+        async function purgeExpenseBillFiles(item) {
+            if (!item) return;
+            try {
+                if (item.driveFileId) await deleteBillFromGoogleDrive(item.driveFileId);
+                if (item.billAttachment && String(item.billAttachment).includes('firebasestorage') && window.FB) {
+                    const { storage, storageRef, deleteObject } = window.FB;
+                    await deleteObject(storageRef(storage, `bills/${item.id}.jpg`));
+                }
+            } catch (e) { }
+        }
+
+        async function requestGoogleDriveAccessToken() {
+            throw new Error('Use Option A (Apps Script URL) or Option C (Access Token) in this environment.');
+        }
+
         const state = {
             currentUser: null,
             authView: 'login',
@@ -1197,6 +1632,7 @@
             tempFormCache: null,
             userFilterTab: 'all',
             showDateFilter: false,
+            showStartupScreen: true,
             themeMode: lsGet(THEME_STORAGE_KEY, 'light'),
             darkMode: false,
             soundEnabled: lsGet(SOUND_STORAGE_KEY, 'true') !== 'false',
@@ -1374,797 +1810,50 @@
         }
 
         function isPtrAllowed() {
-            return Boolean(state.currentUser && !state.isDbLoading && state.activeTab !== 'add');
+            return Boolean(!state.showStartupScreen && state.currentUser && !state.isDbLoading && state.activeTab !== 'add');
         }
 
-        function setSessionCookie(jsonStr) {
-            try {
-                const maxAge = 60 * 60 * 24 * 365 * 5;
-                document.cookie = `${SESSION_COOKIE_KEY}=${encodeURIComponent(jsonStr)}; max-age=${maxAge}; path=/; SameSite=Lax`;
-            } catch (e) { }
-        }
+        function renderStartupScreen() {
+            return `
+                <div id="startup-splash-screen" class="fixed inset-0 z-[80] bg-white dark:bg-black flex flex-col items-center justify-center p-6 text-center select-none overflow-hidden transition-opacity duration-500">
+                    <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div class="w-72 h-72 rounded-full bg-indigo-500/15 dark:bg-indigo-500/20 blur-3xl animate-pulse"></div>
+                    </div>
 
-        function getSessionCookie() {
-            try {
-                const prefix = `${SESSION_COOKIE_KEY}=`;
-                const parts = document.cookie.split(';');
-                for (let part of parts) {
-                    part = part.trim();
-                    if (part.startsWith(prefix)) {
-                        return decodeURIComponent(part.substring(prefix.length));
-                    }
-                }
-            } catch (e) { }
-            return null;
-        }
+                    <div class="relative flex flex-col items-center max-w-xs w-full animate-zoom-out-enter">
+                        <div class="relative w-24 h-24 flex items-center justify-center mb-6">
+                            <img src="https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif" alt="Click Factory" class="w-full h-full object-contain" onerror="this.src='https://placehold.co/64x64/4f46e5/ffffff?text=CF'">
+                        </div>
 
-        function clearSessionCookie() {
-            try {
-                document.cookie = `${SESSION_COOKIE_KEY}=; max-age=0; path=/; SameSite=Lax`;
-            } catch (e) { }
-        }
+                        <span class="px-3 py-1 rounded-full bg-indigo-500/10 border border-indigo-500/20 text-[10px] font-bold uppercase tracking-[0.22em] text-indigo-600 dark:text-indigo-400 mb-2">
+                            Click Factory Studio
+                        </span>
+                        <h1 class="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                            Expense Tracker
+                        </h1>
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
+                            Smart Studio Finance &amp; Wallet Manager
+                        </p>
 
-        function openSessionIdb() {
-            return new Promise((resolve) => {
-                if (!window.indexedDB) return resolve(null);
-                try {
-                    const req = indexedDB.open(SESSION_IDB_NAME, 1);
-                    req.onupgradeneeded = (e) => {
-                        const db = e.target.result;
-                        if (!db.objectStoreNames.contains('session')) {
-                            db.createObjectStore('session');
-                        }
-                    };
-                    req.onsuccess = (e) => resolve(e.target.result);
-                    req.onerror = () => resolve(null);
-                } catch (e) { resolve(null); }
-            });
-        }
-
-        async function writeSessionIdb(userObj) {
-            const db = await openSessionIdb();
-            if (!db) return;
-            try {
-                const tx = db.transaction('session', 'readwrite');
-                tx.objectStore('session').put(userObj, 'active_user');
-            } catch (e) { }
-        }
-
-        async function readSessionIdb() {
-            const db = await openSessionIdb();
-            if (!db) return null;
-            return new Promise((resolve) => {
-                try {
-                    const tx = db.transaction('session', 'readonly');
-                    const req = tx.objectStore('session').get('active_user');
-                    req.onsuccess = () => resolve(req.result || null);
-                    req.onerror = () => resolve(null);
-                } catch (e) { resolve(null); }
-            });
-        }
-
-        async function clearSessionIdb() {
-            const db = await openSessionIdb();
-            if (!db) return;
-            try {
-                const tx = db.transaction('session', 'readwrite');
-                tx.objectStore('session').delete('active_user');
-            } catch (e) { }
-        }
-
-        const SESSION_CACHE_KEY_URL = 'https://clickfactory.local/__cf_session__';
-
-        async function writeSessionCache(jsonStr) {
-            if (!('caches' in window)) return;
-            try {
-                const cache = await caches.open('cf-auth-vault-v1');
-                await cache.put(SESSION_CACHE_KEY_URL, new Response(jsonStr, {
-                    headers: { 'Content-Type': 'application/json' }
-                }));
-            } catch (e) { }
-        }
-
-        async function readSessionCache() {
-            if (!('caches' in window)) return null;
-            try {
-                const cache = await caches.open('cf-auth-vault-v1');
-                const res = await cache.match(SESSION_CACHE_KEY_URL);
-                if (!res) return null;
-                return await res.json();
-            } catch (e) { return null; }
-        }
-
-        async function clearSessionCache() {
-            if (!('caches' in window)) return;
-            try {
-                const cache = await caches.open('cf-auth-vault-v1');
-                await cache.delete(SESSION_CACHE_KEY_URL);
-            } catch (e) { }
-        }
-
-        function persistCurrentUser(userObj) {
-            if (!userObj || !userObj.id) return;
-            const safeSession = {
-                id: userObj.id,
-                name: userObj.name,
-                username: userObj.username,
-                password: userObj.password,
-                role: userObj.role,
-                email: userObj.email || '',
-                wallet: Number(userObj.wallet || 0),
-                excessSpent: Number(userObj.excessSpent || 0)
-            };
-            const serialized = JSON.stringify(safeSession);
-            lsSet(LOCAL_STORAGE_KEY, serialized);
-            setSessionCookie(serialized);
-            writeSessionIdb(safeSession);
-            writeSessionCache(serialized);
-            try { window.name = 'CF_SESSION:' + serialized; } catch (e) { }
-        }
-
-        function clearPersistedUser() {
-            lsRemove(LOCAL_STORAGE_KEY);
-            clearSessionCookie();
-            clearSessionIdb();
-            clearSessionCache();
-            try { window.name = ''; } catch (e) { }
-        }
-
-        function readSyncSession() {
-            const rawLs = lsGet(LOCAL_STORAGE_KEY);
-            if (rawLs) {
-                try { const u = JSON.parse(rawLs); if (u && u.id) return u; } catch (e) { }
-            }
-            const rawCookie = getSessionCookie();
-            if (rawCookie) {
-                try {
-                    const u = JSON.parse(rawCookie);
-                    if (u && u.id) { persistCurrentUser(u); return u; }
-                } catch (e) { }
-            }
-            try {
-                if (window.name && window.name.startsWith('CF_SESSION:')) {
-                    const u = JSON.parse(window.name.slice('CF_SESSION:'.length));
-                    if (u && u.id) { persistCurrentUser(u); return u; }
-                }
-            } catch (e) { }
-            return null;
-        }
-
-        async function restoreSessionFromStorage() {
-            const syncUser = readSyncSession();
-            if (syncUser) return syncUser;
-            const idbUser = await readSessionIdb();
-            if (idbUser && idbUser.id) {
-                persistCurrentUser(idbUser);
-                return idbUser;
-            }
-            const cacheUser = await readSessionCache();
-            if (cacheUser && cacheUser.id) {
-                persistCurrentUser(cacheUser);
-                return cacheUser;
-            }
-            return null;
-        }
-
-        function round2(n) { return Math.round((Number(n) || 0) * 100) / 100; }
-
-        function todayStr() {
-            const d = new Date();
-            return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        }
-        function parseLocal(s) {
-            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || '');
-            return m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(s);
-        }
-        function uName(id) {
-            const u = state.users.find(x => x.id === id);
-            return u ? u.name : '';
-        }
-
-        let gisScriptPromise = null;
-        function loadGoogleIdentityScript() {
-            if (window.google && window.google.accounts && window.google.accounts.oauth2) {
-                return Promise.resolve();
-            }
-            if (gisScriptPromise) return gisScriptPromise;
-            gisScriptPromise = new Promise((resolve, reject) => {
-                const s = document.createElement('script');
-                s.src = 'https://accounts.google.com/gsi/client';
-                s.async = true;
-                s.defer = true;
-                s.onload = () => resolve();
-                s.onerror = () => {
-                    gisScriptPromise = null;
-                    reject(new Error('Google Identity script blocked or offline'));
-                };
-                document.head.appendChild(s);
-            });
-            return gisScriptPromise;
-        }
-
-        function isGoogleDriveConfigured() {
-            const s = state.appSettings || {};
-            if (!s.gdriveEnabled) return false;
-            return Boolean((s.gdriveBridgeUrl || '').trim() || getActiveDriveToken() || (s.gdriveClientId || '').trim());
-        }
-
-        function getActiveDriveToken() {
-            const now = Date.now();
-            if (state.appSettings && state.appSettings.gdriveSharedToken) {
-                const exp = Number(state.appSettings.gdriveSharedExpiry || 0);
-                if (exp === 0 || exp > now + 30000) {
-                    return state.appSettings.gdriveSharedToken;
-                }
-            }
-            try {
-                const cached = JSON.parse(lsGet(GDRIVE_TOKEN_CACHE_KEY, 'null'));
-                if (cached && cached.token && Number(cached.expiry || 0) > now + 30000) {
-                    return cached.token;
-                }
-            } catch (e) { }
-            return null;
-        }
-
-        function requestGoogleDriveAccessToken(promptMode = '') {
-            return new Promise(async (resolve, reject) => {
-                const clientId = (state.appSettings && state.appSettings.gdriveClientId || '').trim();
-                if (!clientId) return reject(new Error('Missing Google Client ID'));
-                try {
-                    await loadGoogleIdentityScript();
-                    const tokenClient = window.google.accounts.oauth2.initTokenClient({
-                        client_id: clientId,
-                        scope: 'https://www.googleapis.com/auth/drive.file',
-                        callback: (resp) => {
-                            if (resp && resp.access_token) {
-                                const expiry = Date.now() + ((Number(resp.expires_in) || 3500) * 1000);
-                                lsSet(GDRIVE_TOKEN_CACHE_KEY, JSON.stringify({ token: resp.access_token, expiry }));
-                                resolve({ token: resp.access_token, expiry });
-                            } else {
-                                reject(new Error(resp?.error_description || resp?.error || 'Authorization cancelled'));
-                            }
-                        },
-                        error_callback: (err) => {
-                            const msg = err?.type === 'popup_failed_to_open'
-                                ? 'Popup blocked by preview/browser. Allow popups or use Apps Script URL / Access Token below.'
-                                : (err?.message || err?.type || 'OAuth popup closed or origin not whitelisted');
-                            reject(new Error(msg));
-                        }
-                    });
-                    tokenClient.requestAccessToken({ prompt: promptMode });
-                } catch (err) {
-                    reject(err);
-                }
-            });
-        }
-
-        async function ensureDriveBillsFolder(token) {
-            const configuredFolder = (state.appSettings && state.appSettings.gdriveFolderId || '').trim();
-            if (configuredFolder) return configuredFolder;
-
-            const q = encodeURIComponent("name='Click Factory Bills' and mimeType='application/vnd.google-apps.folder' and trashed=false");
-            const searchRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`, {
-                headers: { Authorization: `Bearer ${token}` }
-            });
-            if (searchRes.ok) {
-                const searchData = await searchRes.json();
-                if (searchData.files && searchData.files.length > 0) {
-                    return searchData.files[0].id;
-                }
-            }
-
-            const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({
-                    name: 'Click Factory Bills',
-                    mimeType: 'application/vnd.google-apps.folder'
-                })
-            });
-            if (!createRes.ok) {
-                let errTxt = `HTTP ${createRes.status}`;
-                try { const j = await createRes.json(); errTxt = j?.error?.message || errTxt; } catch (e) { }
-                throw new Error(`Folder creation failed: ${errTxt}`);
-            }
-            const created = await createRes.json();
-            return created.id;
-        }
-
-        function dataUrlToBlob(dataUrl) {
-            const parts = dataUrl.split(',');
-            const mimeMatch = parts[0].match(/:(.*?);/);
-            const mime = mimeMatch ? mimeMatch[1] : 'image/jpeg';
-            const bstr = atob(parts[1]);
-            let n = bstr.length;
-            const u8arr = new Uint8Array(n);
-            while (n--) u8arr[n] = bstr.charCodeAt(n);
-            return new Blob([u8arr], { type: mime });
-        }
-
-        async function uploadBillViaAppsScriptBridge(dataUrl, fileName) {
-            const bridgeUrl = (state.appSettings?.gdriveBridgeUrl || '').trim();
-            if (!/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec(\?.*)?$/i.test(bridgeUrl)) {
-                throw new Error('Option A must be a Google Apps Script Web App URL starting with https://script.google.com/macros/s/.../exec.');
-            }
-            const folderId = (state.appSettings?.gdriveFolderId || '').trim();
-            const payloadStr = JSON.stringify({
-                action: 'upload',
-                fileName,
-                folderId,
-                mimeType: 'image/jpeg',
-                base64Data: dataUrl.split(',')[1]
-            });
-
-            const res = await fetch(bridgeUrl, {
-                method: 'POST',
-                redirect: 'follow',
-                body: payloadStr
-            });
-            if (!res.ok) throw new Error(`Apps Script HTTP ${res.status}`);
-            const text = await res.text();
-            let data = null;
-            try { data = JSON.parse(text); } catch (e) {
-                throw new Error('Apps Script returned HTML instead of JSON. In Apps Script, click Deploy -> Manage deployments -> Edit -> set "Who has access" to "Anyone" and deploy a New Version.');
-            }
-            if (!data || !data.fileId) throw new Error(data?.error || 'Invalid Apps Script response');
-            return {
-                driveFileId: data.fileId,
-                url: data.url || `https://lh3.googleusercontent.com/d/${data.fileId}=s1200`,
-                webViewLink: data.webViewLink || `https://drive.google.com/file/d/${data.fileId}/view`
-            };
-        }
-
-        async function uploadBillToGoogleDrive(dataUrl, fileName) {
-            let bridgeError = null;
-            if ((state.appSettings?.gdriveBridgeUrl || '').trim()) {
-                try {
-                    return await uploadBillViaAppsScriptBridge(dataUrl, fileName);
-                } catch (err) {
-                    bridgeError = err;
-                    if (!getActiveDriveToken() && !(state.appSettings?.gdriveClientId || '').trim()) {
-                        const rawMsg = err?.message || String(err);
-                        if (rawMsg === 'Failed to fetch') {
-                            throw new Error('Blocked by Apps Script access setting. Open script.google.com -> Deploy -> Manage deployments -> Edit -> set "Who has access" to "Anyone" (not "Only myself") and select "New version".');
-                        }
-                        throw err;
-                    }
-                }
-            }
-
-            let token = getActiveDriveToken();
-            if (!token) {
-                try {
-                    const auth = await requestGoogleDriveAccessToken('');
-                    token = auth.token;
-                } catch (authErr) {
-                    throw bridgeError || authErr;
-                }
-            }
-            const folderId = await ensureDriveBillsFolder(token);
-            const blob = dataUrlToBlob(dataUrl);
-            const metadata = {
-                name: fileName,
-                parents: folderId ? [folderId] : []
-            };
-
-            const boundary = 'cf_drive_boundary_' + Date.now();
-            const delimiter = `\r\n--${boundary}\r\n`;
-            const closeDelim = `\r\n--${boundary}--`;
-
-            const metaPart = `${delimiter}Content-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}`;
-            const fileHeader = `${delimiter}Content-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`;
-
-            const multipartBody = new Blob([metaPart, fileHeader, blob, closeDelim], {
-                type: `multipart/related; boundary=${boundary}`
-            });
-
-            const uploadRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink,thumbnailLink', {
-                method: 'POST',
-                headers: { Authorization: `Bearer ${token}` },
-                body: multipartBody
-            });
-
-            if (!uploadRes.ok) {
-                let apiErr = `Drive HTTP ${uploadRes.status}`;
-                try {
-                    const errJson = await uploadRes.json();
-                    apiErr = errJson?.error?.message || apiErr;
-                } catch (e) { }
-                if (uploadRes.status === 401) {
-                    lsRemove(GDRIVE_TOKEN_CACHE_KEY);
-                    throw new Error('OAuth token expired (1-hour limit). Use Permanent Apps Script URL or reconnect Drive.');
-                }
-                throw new Error(apiErr);
-            }
-            const fileData = await uploadRes.json();
-            const fileId = fileData.id;
-
-            try {
-                await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}/permissions`, {
-                    method: 'POST',
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({ role: 'reader', type: 'anyone' })
-                });
-            } catch (e) { }
-
-            return {
-                driveFileId: fileId,
-                url: `https://lh3.googleusercontent.com/d/${fileId}=s1200`,
-                webViewLink: fileData.webViewLink || `https://drive.google.com/file/d/${fileId}/view`
-            };
-        }
-
-        async function deleteBillFromGoogleDrive(driveFileId) {
-            if (!driveFileId) return;
-            const bridgeUrl = (state.appSettings?.gdriveBridgeUrl || '').trim();
-            if (bridgeUrl) {
-                try {
-                    await fetch(bridgeUrl, {
-                        method: 'POST',
-                        redirect: 'follow',
-                        body: JSON.stringify({ action: 'delete', fileId: driveFileId })
-                    });
-                } catch (e) { }
-                return;
-            }
-            const token = getActiveDriveToken();
-            if (!token) return;
-            try {
-                await fetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}`, {
-                    method: 'DELETE',
-                    headers: { Authorization: `Bearer ${token}` }
-                });
-            } catch (e) { }
-        }
-
-        function extractDriveFileIdFromExpense(exp) {
-            if (!exp) return null;
-            if (exp.driveFileId) return exp.driveFileId;
-            const urls = [exp.billAttachment, exp.driveWebViewLink].filter(Boolean).map(String);
-            for (const u of urls) {
-                const m1 = u.match(/\/d\/([a-zA-Z0-9_-]{15,})/);
-                if (m1) return m1[1];
-                const m2 = u.match(/[?&]id=([a-zA-Z0-9_-]{15,})/);
-                if (m2) return m2[1];
-            }
-            return null;
-        }
-
-        async function purgeExpenseBillFiles(exp) {
-            if (!exp) return;
-            const fileId = extractDriveFileIdFromExpense(exp);
-            if (fileId) {
-                await deleteBillFromGoogleDrive(fileId);
-            }
-            if (exp.billAttachment && String(exp.billAttachment).includes('firebasestorage') && window.FB) {
-                try {
-                    const { storage, storageRef, deleteObject } = window.FB;
-                    await deleteObject(storageRef(storage, `bills/${exp.id}.jpg`));
-                } catch (e) { }
-            }
-        }
-
-        document.addEventListener('click', (e) => {
-            if (e.target.closest('button, [onclick], input[type="submit"], select')) {
-                triggerHaptic(14);
-            }
-        });
-
-        function applyDockTransparency(val) {
-            state.dockAlpha = Math.max(0.01, Math.min(0.90, parseFloat(val)));
-            lsSet(DOCK_ALPHA_STORAGE_KEY, String(state.dockAlpha));
-
-            let styleTag = document.getElementById('dynamic-glass-style');
-            if (!styleTag) {
-                styleTag = document.createElement('style');
-                styleTag.id = 'dynamic-glass-style';
-                document.head.appendChild(styleTag);
-            }
-
-            const lightAlpha = (state.dockAlpha * 0.45).toFixed(3);
-            const darkAlpha = Math.min(0.90, state.dockAlpha + 0.04).toFixed(2);
-            const bubbleLight = Math.min(0.42, Math.max(0.20, (state.dockAlpha * 0.35) + 0.24)).toFixed(3);
-            const bubbleDark = Math.min(0.32, Math.max(0.10, (state.dockAlpha * 0.45) + 0.08)).toFixed(2);
-            const cardLightAlpha = Math.min(0.96, Math.max(0.76, 0.78 + state.dockAlpha * 0.20)).toFixed(2);
-            const cardDarkAlpha = Math.min(0.94, Math.max(0.74, 0.76 + state.dockAlpha * 0.20)).toFixed(2);
-            const headerLightAlpha = Math.min(0.92, Math.max(0.68, 0.70 + state.dockAlpha * 0.24)).toFixed(2);
-            const headerDarkAlpha = Math.min(0.92, Math.max(0.68, 0.70 + state.dockAlpha * 0.24)).toFixed(2);
-
-            styleTag.innerHTML = `
-                .liquid-dock,
-                .liquid-sub-dock {
-                    background: rgba(255, 255, 255, ${lightAlpha}) !important;
-                    backdrop-filter: blur(10px) saturate(1.25) !important;
-                    -webkit-backdrop-filter: blur(10px) saturate(1.25) !important;
-                }
-                .dark .liquid-dock,
-                .dark .liquid-sub-dock {
-                    background: rgba(15, 23, 42, ${darkAlpha}) !important;
-                    backdrop-filter: blur(10px) saturate(1.25) !important;
-                    -webkit-backdrop-filter: blur(10px) saturate(1.25) !important;
-                }
-                .liquid-bubble {
-                    background: rgba(148, 163, 184, ${bubbleLight}) !important;
-                }
-                .liquid-sub-bubble,
-                .liquid-fab {
-                    background: linear-gradient(135deg, rgba(99, 102, 241, 0.10), rgba(255, 255, 255, 0.35)) !important;
-                    backdrop-filter: blur(14px) saturate(1.4) !important;
-                    -webkit-backdrop-filter: blur(14px) saturate(1.4) !important;
-                }
-                .dark .liquid-bubble,
-                .dark .liquid-sub-bubble,
-                .dark .liquid-fab {
-                    background: rgba(255, 255, 255, ${bubbleDark}) !important;
-                    backdrop-filter: blur(14px) saturate(1.4) !important;
-                    -webkit-backdrop-filter: blur(14px) saturate(1.4) !important;
-                }
-                .ios-glass-card {
-                    background: rgba(255, 255, 255, ${cardLightAlpha}) !important;
-                }
-                .dark .ios-glass-card {
-                    background: rgba(20, 20, 24, ${cardDarkAlpha}) !important;
-                }
-                .ios-header {
-                    background: rgba(255, 255, 255, ${headerLightAlpha}) !important;
-                }
-                .dark .ios-header {
-                    background: rgba(0, 0, 0, ${headerDarkAlpha}) !important;
-                }
+                        <div class="w-40 h-1.5 rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden mt-7 p-0.5">
+                            <div class="h-full w-full rounded-full bg-gradient-to-r from-indigo-600 via-violet-500 to-indigo-600 animate-pulse"></div>
+                        </div>
+                    </div>
+                </div>
             `;
         }
 
-        function playNotificationChime(type = 'wallet_credit') {
-            if (!state.soundEnabled) return;
-
-            if ('vibrate' in navigator) {
-                try { navigator.vibrate(type === 'excess_spent' ? [180, 90, 220] : [120, 60, 120]); } catch (e) { }
-            }
-        }
-
-        function toggleNotificationSound(event) {
-            if (event) event.stopPropagation();
-            state.soundEnabled = !state.soundEnabled;
-            lsSet(SOUND_STORAGE_KEY, String(state.soundEnabled));
-            if (state.soundEnabled) {
-                if ('Notification' in window && Notification.permission === 'default') {
-                    Notification.requestPermission().catch(() => { });
-                }
-                playNotificationChime('wallet_credit');
-                showToast('System notification alerts enabled', 'success');
+        function dismissStartupScreen() {
+            if (!state.showStartupScreen) return;
+            const splash = document.getElementById('startup-splash-screen');
+            if (splash) {
+                splash.style.opacity = '0';
+                setTimeout(() => {
+                    state.showStartupScreen = false;
+                    render();
+                }, 320);
             } else {
-                showToast('Notification alerts muted', 'info');
-            }
-            render();
-        }
-
-        function handleDockAlphaChange(val) {
-            const floatVal = parseFloat(val);
-            applyDockTransparency(floatVal);
-            const labelEl = document.getElementById('dock-alpha-label');
-            if (labelEl) labelEl.textContent = `${Math.round(floatVal * 100)}%`;
-
-            if (Math.abs(floatVal - lastHapticAlphaStep) >= 0.04) {
-                triggerHaptic(8);
-                lastHapticAlphaStep = floatVal;
-            }
-        }
-
-        async function requestSystemRingerPermission() {
-            if (isIosDevice() && !isStandalonePWA()) {
-                showToast('On iPhone/iPad: Tap Share → "Add to Home Screen" first to enable Push Notifications.', 'info');
-                return;
-            }
-            if (!('Notification' in window)) {
-                showToast('System notifications are not supported on this browser.', 'error');
-                return;
-            }
-            await initPushServiceWorker();
-            const perm = await Notification.requestPermission();
-            if (perm === 'granted') {
-                await sendBrowserNotification('Click Factory Alerts Active', 'Push notifications enabled for iOS & Android.', 'wallet_credit');
-                showToast('System push notifications enabled!', 'success');
-            } else {
-                showToast('Permission denied in browser/device settings.', 'error');
-            }
-            render();
-        }
-
-        function getWalletTxnTheme(txn) {
-            const title = (txn.title || '').toLowerCase();
-            const sub = (txn.subtitle || '').toLowerCase();
-            const type = (txn.type || '').toLowerCase();
-
-            if (type === 'shortage' || title.includes('shortage')) {
-                return {
-                    badge: 'Shortage Deduction',
-                    icon: 'fa-arrow-up-long rotate-45',
-                    modalIcon: 'fa-minus',
-                    accentBorder: 'border-l-4 border-l-rose-500',
-                    iconWrap: 'bg-rose-500/15 text-rose-600 dark:text-rose-400',
-                    pillClass: 'bg-rose-50 dark:bg-rose-950/80 text-rose-700 dark:text-rose-300 border-rose-200/80 dark:border-rose-800',
-                    subClass: 'text-rose-600 dark:text-rose-400',
-                    amountClass: 'text-rose-600 dark:text-rose-400',
-                    sign: '-'
-                };
-            }
-
-            if (type === 'undo_refund' || title.includes('undo')) {
-                const alsoClearedExcess = sub.includes('cleared') || sub.includes('reduced excess');
-                return {
-                    badge: alsoClearedExcess ? 'Undo + Excess Cleared' : 'Undo Expense Refund',
-                    icon: 'fa-rotate-left',
-                    modalIcon: 'fa-rotate-left',
-                    accentBorder: 'border-l-4 border-l-sky-500',
-                    iconWrap: 'bg-sky-500/15 text-sky-600 dark:text-sky-400',
-                    pillClass: 'bg-sky-50 dark:bg-sky-950/80 text-sky-700 dark:text-sky-300 border-sky-200/80 dark:border-sky-800',
-                    subClass: 'text-sky-700 dark:text-sky-300',
-                    amountClass: 'text-sky-600 dark:text-sky-400',
-                    sign: '+'
-                };
-            }
-
-            if (type === 'excess_cleared' || title.includes('cleared excess')) {
-                return {
-                    badge: 'Excess Cleared',
-                    icon: 'fa-scale-balanced',
-                    modalIcon: 'fa-check-double',
-                    accentBorder: 'border-l-4 border-l-amber-500',
-                    iconWrap: 'bg-amber-500/15 text-amber-600 dark:text-amber-400',
-                    pillClass: 'bg-amber-50 dark:bg-amber-950/80 text-amber-700 dark:text-amber-300 border-amber-200/80 dark:border-amber-800',
-                    subClass: 'text-amber-700 dark:text-amber-300',
-                    amountClass: 'text-amber-600 dark:text-amber-400',
-                    sign: '+'
-                };
-            }
-
-            return {
-                badge: 'Wallet Top-Up',
-                icon: 'fa-arrow-down-long rotate-45',
-                modalIcon: 'fa-plus',
-                accentBorder: 'border-l-4 border-l-emerald-500',
-                iconWrap: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400',
-                pillClass: 'bg-emerald-50 dark:bg-emerald-950/80 text-emerald-700 dark:text-emerald-300 border-emerald-200/80 dark:border-emerald-800',
-                subClass: 'text-emerald-600 dark:text-emerald-400',
-                amountClass: 'text-emerald-600 dark:text-emerald-400',
-                sign: '+'
-            };
-        }
-
-        async function adjustWallet(userId, delta) {
-            const { db, doc, runTransaction } = window.FB;
-            const ref = doc(db, 'users', userId);
-            const result = await runTransaction(db, async (tx) => {
-                const snap = await tx.get(ref);
-                if (!snap.exists()) throw new Error('User not found');
-                let wallet = round2(snap.data().wallet);
-                let excess = round2(snap.data().excessSpent);
-                let excessCleared = 0;
-                let excessAdded = 0;
-
-                if (delta > 0) {
-                    excessCleared = Math.min(excess, delta);
-                    excess = round2(excess - excessCleared);
-                    wallet = round2(wallet + (delta - excessCleared));
-                } else if (delta < 0) {
-                    const spend = -delta;
-                    if (wallet >= spend) {
-                        wallet = round2(wallet - spend);
-                    } else {
-                        excessAdded = round2(spend - wallet);
-                        excess = round2(excess + excessAdded);
-                        wallet = 0;
-                    }
-                }
-                tx.update(ref, { wallet, excessSpent: excess });
-                return { wallet, excess, excessCleared: round2(excessCleared), excessAdded };
-            });
-
-            const local = state.users.find(u => u.id === userId);
-            if (local) { local.wallet = result.wallet; local.excessSpent = result.excess; }
-            if (state.currentUser && state.currentUser.id === userId) {
-                state.currentUser.wallet = result.wallet;
-                state.currentUser.excessSpent = result.excess;
-                persistCurrentUser(state.currentUser);
-            }
-            return result;
-        }
-
-        async function refundExpenseToUserWallet(userId, amountToRefund, reasonTitle = 'Expense', category = '') {
-            const refundAmt = round2(amountToRefund);
-            if (!userId || refundAmt <= 0) return;
-
-            const targetUser = state.users.find(u => u.id === userId);
-            if (!targetUser || isAdminOrDev(targetUser)) return;
-
-            const res = await adjustWallet(userId, refundAmt);
-            const { db, doc, setDoc } = window.FB;
-            const txnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
-            const catLabel = category ? ` (${category})` : '';
-            const walletPart = round2(refundAmt - res.excessCleared);
-            let breakdownNote = `Added ${formatCurrency(walletPart)} back to wallet`;
-            if (res.excessCleared > 0 && walletPart > 0) {
-                breakdownNote = `Cleared ${formatCurrency(res.excessCleared)} Excess Due + Added ${formatCurrency(walletPart)} to Wallet`;
-            } else if (res.excessCleared > 0) {
-                breakdownNote = `Reduced Excess Spent Due by ${formatCurrency(res.excessCleared)}`;
-            }
-
-            await setDoc(doc(db, 'walletTransactions', txnId), {
-                id: txnId,
-                userId: userId,
-                type: 'undo_refund',
-                title: `Undo Expense: ${reasonTitle}${catLabel}`,
-                subtitle: breakdownNote,
-                amount: refundAmt,
-                timestamp: new Date().toISOString(),
-                performedBy: state.currentUser ? state.currentUser.name : targetUser.name
-            });
-        }
-
-        function applyTheme() {
-            const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-            const isDark = state.themeMode === 'dark' || (state.themeMode === 'system' && prefersDark);
-            state.darkMode = isDark;
-
-            const metaThemeColor = document.getElementById('meta-theme-color');
-            if (isDark) {
-                document.documentElement.classList.add('dark');
-                if (metaThemeColor) metaThemeColor.setAttribute('content', '#000000');
-            } else {
-                document.documentElement.classList.remove('dark');
-                if (metaThemeColor) metaThemeColor.setAttribute('content', '#ffffff');
-            }
-        }
-
-        function syncAppearanceUI() {
-            const labelEl = document.getElementById('appearance-mode-label');
-            if (labelEl) {
-                labelEl.textContent = state.themeMode === 'system'
-                    ? `System (${state.darkMode ? 'Dark' : 'Light'})`
-                    : state.themeMode;
-            }
-            ['light', 'dark', 'system'].forEach(mode => {
-                const btn = document.getElementById(`theme-btn-${mode}`);
-                if (!btn) return;
-                const isActive = state.themeMode === mode;
-                btn.className = `liquid-sub-btn ${isActive ? 'is-active' : ''}`;
-                btn.setAttribute('aria-selected', String(isActive));
-            });
-            syncAppearanceBubble(true);
-        }
-
-        function setThemeMode(mode) {
-            state.themeMode = mode;
-            lsSet(THEME_STORAGE_KEY, mode);
-            applyTheme();
-            syncAppearanceUI();
-            const label = mode === 'system' ? 'System Auto' : (mode === 'dark' ? 'Dark Mode' : 'Light Mode');
-            showToast(`Theme set to ${label}`, 'info');
-        }
-
-        if (window.matchMedia) {
-            window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-                if (state.themeMode === 'system') {
-                    applyTheme();
-                    syncAppearanceUI();
-                }
-            });
-        }
-
-        applyTheme();
-
-        let initialSyncFlags = { users: false, expenses: false };
-
-        function checkInitialSyncComplete() {
-            if (state.isDbLoading && initialSyncFlags.users && initialSyncFlags.expenses) {
-                state.isDbLoading = false;
-                state.justFinishedLoading = true;
+                state.showStartupScreen = false;
                 render();
             }
         }
@@ -4550,6 +4239,13 @@
             const navWrapper = document.getElementById('persistent-nav-wrapper');
             if (!app) return;
 
+            if (state.showStartupScreen) {
+                if (header) header.classList.add('hidden');
+                if (navWrapper) navWrapper.classList.add('hidden');
+                app.innerHTML = renderStartupScreen();
+                return;
+            }
+
             if (state.isDbLoading) {
                 if (header) header.classList.add('hidden');
                 if (navWrapper) navWrapper.classList.add('hidden');
@@ -6762,6 +6458,7 @@
                 }
             }
             render();
+            setTimeout(dismissStartupScreen, 1600);
             if (typeof window.startAppListeners === 'function') {
                 window.startAppListeners();
             }
