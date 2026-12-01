@@ -1238,11 +1238,13 @@
         };
 
         const AUTO_CATEGORY_GROUPS = [
-            { key: 'Food', label: 'Food & Meals', icon: 'fa-utensils', color: '#65a30d', ringColor: '#84cc16', text: 'text-lime-300', dot: 'bg-lime-400' },
             { key: 'Petrol', label: 'Petrol & Fuel', icon: 'fa-gas-pump', color: '#0284c7', ringColor: '#38bdf8', text: 'text-sky-300', dot: 'bg-sky-400' },
+            { key: 'Food', label: 'Food & Meals', icon: 'fa-utensils', color: '#65a30d', ringColor: '#84cc16', text: 'text-lime-300', dot: 'bg-lime-400' },
             { key: 'Tea', label: 'Tea & Refreshments', icon: 'fa-mug-hot', color: '#eab308', ringColor: '#facc15', text: 'text-yellow-300', dot: 'bg-yellow-400' },
             { key: 'Travel', label: 'Travel & Commute', icon: 'fa-car-side', color: '#7c3aed', ringColor: '#a78bfa', text: 'text-violet-300', dot: 'bg-violet-400' },
-            { key: 'Gear & Ops', label: 'Gear, Studio & Ops', icon: 'fa-camera-retro', color: '#ea580c', ringColor: '#fb923c', text: 'text-orange-300', dot: 'bg-orange-400' },
+            { key: 'Meeting Expense', label: 'Meeting Expense', icon: 'fa-handshake', color: '#0d9488', ringColor: '#2dd4bf', text: 'text-teal-300', dot: 'bg-teal-400' },
+            { key: 'Bills', label: 'Bills & Utilities', icon: 'fa-file-invoice-dollar', color: '#2563eb', ringColor: '#60a5fa', text: 'text-blue-300', dot: 'bg-blue-400' },
+            { key: 'Gears', label: 'Gears & Equipment', icon: 'fa-camera-retro', color: '#ea580c', ringColor: '#fb923c', text: 'text-orange-300', dot: 'bg-orange-400' },
             { key: 'Other', label: 'Other Expenses', icon: 'fa-layer-group', color: '#e11d48', ringColor: '#f43f5e', text: 'text-rose-300', dot: 'bg-rose-400' }
         ];
 
@@ -1256,15 +1258,17 @@
             const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
             if (/(tea|chai|coffee|cafe|starbucks|juice|drink|beverage|milk|water|cool\s*drink|biscuit|puff|samosa|bakery)/.test(text)) return 'Tea';
             if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
+            if (/(meeting|client\s*meet|discussion|conference|zoom|presentation|briefing|pitch)/.test(text)) return 'Meeting Expense';
             if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
-            if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery)/.test(text)) return 'Travel';
-            if (/(camera|lens|light|battery|sd\s*card|ssd|hard\s*disk|tripod|gimbal|mic|audio|drone|prop|costume|makeup|studio|rent|electricity|eb|wifi|internet|recharge|print|stationery)/.test(text)) return 'Gear & Ops';
+            if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery|bata|batta|km|mileage)/.test(text)) return 'Travel';
+            if (/(bill|rent|electricity|eb|wifi|internet|broadband|recharge|postpaid|prepaid|mobile\s*bill|water\s*bill|tax|gst|subscription|software|invoice|utility|maintenance)/.test(text)) return 'Bills';
+            if (/(gear|camera|lens|light|battery|sd\s*card|cf\s*express|ssd|hard\s*disk|memory\s*card|tripod|gimbal|mic|audio|drone|rig|stand|softbox|reflector|charger|cable|adapter|equipment|rental)/.test(text)) return 'Gears';
             return 'Other';
         }
 
         async function analyzeExpensesWithAI(expensesList, forceReanalyze = false) {
             const targets = (expensesList || []).filter(e =>
-                forceReanalyze || (!e.aiCategory && !state.aiCategoryCache[e.id])
+                forceReanalyze || (!e.aiCategory && !state.aiCategoryCache[e.id]) || !AUTO_CATEGORY_GROUPS.some(g => g.key === e.aiCategory)
             );
             if (targets.length === 0) return false;
 
@@ -1283,7 +1287,7 @@
             const payload = {
                 systemInstruction: {
                     parts: [{
-                        text: "You are an expert financial expense classifier for a photography and creative studio in India. Classify each expense into exactly one of these categories: 'Food', 'Petrol', 'Tea', 'Travel', 'Gear & Ops', or 'Other'. Understand Indian terms (e.g., chai, tiffin, bunk, rapido, auto, batta, rental, shoot props). Return only structured JSON."
+                        text: "You are an expert financial expense classifier for a photography and creative studio in India. Classify each expense into one of these exact categories: 'Petrol', 'Food', 'Tea', 'Travel', 'Meeting Expense', 'Bills', 'Gears', or 'Other'. Use context and Indian terminology (e.g., chai/coffee/snacks -> 'Tea'; lunch/dinner/biryani/meals -> 'Food'; fuel/bunk/diesel -> 'Petrol'; cab/auto/train/bus/toll/parking/batta -> 'Travel'; client meet/discussion -> 'Meeting Expense'; rent/EB/wifi/recharge/utility bills -> 'Bills'; camera/lens/battery/memory card/gimbal/lighting/equipment rental -> 'Gears'). Return only structured JSON."
                     }]
                 },
                 contents: [{
@@ -1300,7 +1304,7 @@
                                 id: { type: "STRING" },
                                 aiCategory: {
                                     type: "STRING",
-                                    enum: ["Food", "Petrol", "Tea", "Travel", "Gear & Ops", "Other"]
+                                    enum: ["Petrol", "Food", "Tea", "Travel", "Meeting Expense", "Bills", "Gears", "Other"]
                                 }
                             },
                             required: ["id", "aiCategory"]
@@ -4883,12 +4887,15 @@
         let aiSyncScheduled = false;
         function scheduleBackgroundAiCategorization() {
             if (aiSyncScheduled) return;
-            const uncategorized = state.expenses.filter(e => !e.aiCategory && !state.aiCategoryCache[e.id]);
+            const uncategorized = state.expenses.filter(e =>
+                (!e.aiCategory && !state.aiCategoryCache[e.id]) ||
+                (e.aiCategory && !AUTO_CATEGORY_GROUPS.some(g => g.key === e.aiCategory))
+            );
             if (uncategorized.length === 0) return;
             aiSyncScheduled = true;
             setTimeout(async () => {
                 try {
-                    const changed = await analyzeExpensesWithAI(uncategorized, false);
+                    const changed = await analyzeExpensesWithAI(uncategorized, true);
                     if (changed && !state.isDbLoading) {
                         softRender();
                     }
