@@ -1249,10 +1249,11 @@
         ];
 
         function classifyExpenseFallback(exp) {
-            if (exp && exp.aiCategory && AUTO_CATEGORY_GROUPS.some(g => g.key === exp.aiCategory)) {
+            if (!exp) return 'Other';
+            if (exp.aiCategory && AUTO_CATEGORY_GROUPS.some(g => g.key === exp.aiCategory)) {
                 return exp.aiCategory;
             }
-            if (exp && exp.id && state.aiCategoryCache[exp.id]) {
+            if (exp.id && state.aiCategoryCache[exp.id]) {
                 return state.aiCategoryCache[exp.id];
             }
             const text = `${exp.title || ''} ${exp.notes || ''} ${exp.clientNamePlace || ''}`.toLowerCase();
@@ -1260,9 +1261,9 @@
             if (/(petrol|diesel|fuel|gas|cng|ev\s*charg|bunk|hpcl|bpcl|iocl|shell|tank\s*full|refuel)/.test(text)) return 'Petrol';
             if (/(meeting|client\s*meet|discussion|conference|zoom|presentation|briefing|pitch)/.test(text)) return 'Meeting Expense';
             if (/(food|lunch|dinner|breakfast|meal|biryani|snack|hotel|restaurant|zomato|swiggy|tiffin|idli|dosa|pizza|burger|catering|mess|thali|parotta|chicken|mutton|veg|non[\s-]*veg)/.test(text)) return 'Food';
-            if (/(auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery|bata|batta|km|mileage)/.test(text)) return 'Travel';
-            if (/(bill|rent|electricity|eb|wifi|internet|broadband|recharge|postpaid|prepaid|mobile\s*bill|water\s*bill|tax|gst|subscription|software|invoice|utility|maintenance)/.test(text)) return 'Bills';
-            if (/(gear|camera|lens|light|battery|sd\s*card|cf\s*express|ssd|hard\s*disk|memory\s*card|tripod|gimbal|mic|audio|drone|rig|stand|softbox|reflector|charger|cable|adapter|equipment|rental)/.test(text)) return 'Gears';
+            if (/(\bto\b|auto|cab|uber|ola|rapido|taxi|bus|train|metro|flight|ticket|toll|parking|travel|transport|courier|porter|dunzo|delivery|bata|batta|km|mileage|coimbatore|chennai|madurai|trichy|salem|nagercoil|narcoil|bangalore|bengaluru|kochi|pondicherry|puducherry)/.test(text)) return 'Travel';
+            if (/(bill|rent\b|electricity|current\s*bill|eb\b|wifi|internet|broadband|recharge|jio|airtel|vi\b|bsnl|postpaid|prepaid|mobile\s*bill|water\s*bill|tax|gst|subscription|software|invoice|utility|maintenance)/.test(text)) return 'Bills';
+            if (/(gear|camera|candid|traditional|photo|video|lens|light|battery|sd\s*card|pendrive|cf\s*express|ssd|hard\s*disk|memory\s*card|tripod|gimbal|mic|audio|drone|rig|stand|softbox|reflector|charger|cable|adapter|equipment|rental)/.test(text)) return 'Gears';
             return 'Other';
         }
 
@@ -1271,6 +1272,23 @@
                 forceReanalyze || (!e.aiCategory && !state.aiCategoryCache[e.id]) || !AUTO_CATEGORY_GROUPS.some(g => g.key === e.aiCategory)
             );
             if (targets.length === 0) return false;
+
+            const validKeys = new Set(AUTO_CATEGORY_GROUPS.map(g => g.key));
+            const { db, doc, updateDoc } = window.FB || {};
+            let updatedAny = false;
+
+            const applyClassification = (expId, cat) => {
+                if (!expId || !validKeys.has(cat)) return;
+                state.aiCategoryCache[expId] = cat;
+                const localExp = state.expenses.find(x => x.id === expId);
+                if (localExp && localExp.aiCategory !== cat) {
+                    localExp.aiCategory = cat;
+                    updatedAny = true;
+                    if (db && doc && updateDoc) {
+                        updateDoc(doc(db, 'expenses', expId), { aiCategory: cat }).catch(() => { });
+                    }
+                }
+            };
 
             const batch = targets.slice(0, 60).map(e => ({
                 id: e.id,
@@ -1283,11 +1301,19 @@
             }));
 
             const apiKey = "";
+            if (!apiKey) {
+                for (const t of targets) {
+                    const fallbackCat = classifyExpenseFallback({ ...t, aiCategory: null });
+                    applyClassification(t.id, fallbackCat);
+                }
+                return updatedAny;
+            }
+
             const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
             const payload = {
                 systemInstruction: {
                     parts: [{
-                        text: "You are an expert financial expense classifier for a photography and creative studio in India. Classify each expense into one of these exact categories: 'Petrol', 'Food', 'Tea', 'Travel', 'Meeting Expense', 'Bills', 'Gears', or 'Other'. Use context and Indian terminology (e.g., chai/coffee/snacks -> 'Tea'; lunch/dinner/biryani/meals -> 'Food'; fuel/bunk/diesel -> 'Petrol'; cab/auto/train/bus/toll/parking/batta -> 'Travel'; client meet/discussion -> 'Meeting Expense'; rent/EB/wifi/recharge/utility bills -> 'Bills'; camera/lens/battery/memory card/gimbal/lighting/equipment rental -> 'Gears'). Return only structured JSON."
+                        text: "You are an expert financial expense classifier for a photography and creative studio in India. Classify each expense into one of these exact categories: 'Petrol', 'Food', 'Tea', 'Travel', 'Meeting Expense', 'Bills', 'Gears', or 'Other'. Use context and Indian terminology (e.g., chai/coffee/snacks -> 'Tea'; lunch/dinner/biryani/meals -> 'Food'; fuel/bunk/diesel -> 'Petrol'; city-to-city trips/cab/auto/train/bus/toll/parking/batta/porter -> 'Travel'; client meet/discussion -> 'Meeting Expense'; rent/EB/current bill/wifi/phone recharge/utility bills -> 'Bills'; camera/candid/traditional photo & video/lens/battery/pendrive/memory card/gimbal/lighting/equipment rental -> 'Gears'). Return only structured JSON."
                     }]
                 },
                 contents: [{
@@ -1326,7 +1352,13 @@
                 await new Promise(r => setTimeout(r, Math.pow(2, attempt) * 1000));
             }
 
-            if (!response || !response.ok) throw new Error('AI service unavailable');
+            if (!response || !response.ok) {
+                for (const t of targets) {
+                    const fallbackCat = classifyExpenseFallback({ ...t, aiCategory: null });
+                    applyClassification(t.id, fallbackCat);
+                }
+                return updatedAny;
+            }
             const result = await response.json();
             const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
             if (!rawText) return false;
@@ -1334,21 +1366,9 @@
             const parsed = JSON.parse(rawText);
             if (!Array.isArray(parsed) || parsed.length === 0) return false;
 
-            const validKeys = new Set(AUTO_CATEGORY_GROUPS.map(g => g.key));
-            const { db, doc, updateDoc } = window.FB || {};
-            let updatedAny = false;
-
             for (const item of parsed) {
                 if (!item || !item.id || !validKeys.has(item.aiCategory)) continue;
-                state.aiCategoryCache[item.id] = item.aiCategory;
-                const localExp = state.expenses.find(x => x.id === item.id);
-                if (localExp && localExp.aiCategory !== item.aiCategory) {
-                    localExp.aiCategory = item.aiCategory;
-                    updatedAny = true;
-                    if (db && doc && updateDoc) {
-                        updateDoc(doc(db, 'expenses', item.id), { aiCategory: item.aiCategory }).catch(() => { });
-                    }
-                }
+                applyClassification(item.id, item.aiCategory);
             }
             return updatedAny;
         }
