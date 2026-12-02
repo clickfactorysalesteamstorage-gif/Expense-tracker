@@ -2339,22 +2339,34 @@
 
             window.activeUnsubscribers.push(onSnapshot(collection(db, 'notifications'), (snapshot) => {
                 const allNotifs = snapshot.docs.map(docSnap => docSnap.data());
-                if (initialNotificationsLoaded && state.currentUser) {
+                const isFromCache = Boolean(snapshot && snapshot.metadata && snapshot.metadata.fromCache);
+                if (initialNotificationsLoaded && !isFromCache && state.currentUser) {
                     const isAdmin = isAdminOrDev(state.currentUser);
-                    allNotifs.forEach(n => {
-                        if (!knownNotificationIds.has(n.id)) {
-                            const isForMe = (isAdmin && n.recipientRole === 'admin') || (n.recipientId === state.currentUser.id);
-                            if (isForMe && !n.read) {
-                                const toastType = n.type === 'excess_spent' ? 'error' : 'success';
-                                sendBrowserNotification(n.title, n.message, n.type);
-                                playNotificationChime(n.type);
-                                showToast(`${n.title}: ${n.message}`, toastType);
-                            }
-                        }
+                    const nowMs = Date.now();
+                    const freshForMe = allNotifs.filter(n => {
+                        if (knownNotificationIds.has(n.id) || n.read) return false;
+                        const isForMe = (isAdmin && n.recipientRole === 'admin') || (n.recipientId === state.currentUser.id);
+                        if (!isForMe) return false;
+                        const createdMs = n.timestamp ? new Date(n.timestamp).getTime() : 0;
+                        return !createdMs || (nowMs - createdMs) < 30000;
                     });
+                    if (freshForMe.length === 1) {
+                        const n = freshForMe[0];
+                        const toastType = n.type === 'excess_spent' ? 'error' : 'success';
+                        sendBrowserNotification(n.title, n.message, n.type);
+                        playNotificationChime(n.type);
+                        showToast(`${n.title}: ${n.message}`, toastType);
+                    } else if (freshForMe.length > 1) {
+                        const latest = freshForMe.sort((a, b) => new Date(b.timestamp || 0) - new Date(a.timestamp || 0))[0];
+                        const toastType = latest.type === 'excess_spent' ? 'error' : 'success';
+                        const summaryMsg = `${latest.title}: ${latest.message} (+${freshForMe.length - 1} more)`;
+                        sendBrowserNotification(latest.title, summaryMsg, latest.type);
+                        playNotificationChime(latest.type);
+                        showToast(summaryMsg, toastType);
+                    }
                 }
-                knownNotificationIds = new Set(allNotifs.map(n => n.id));
-                initialNotificationsLoaded = true;
+                allNotifs.forEach(n => knownNotificationIds.add(n.id));
+                if (!isFromCache) initialNotificationsLoaded = true;
                 state.notifications = allNotifs;
                 if (!state.isDbLoading) softRender();
             }, () => { }));
@@ -2520,6 +2532,9 @@
         function showToast(message, type = 'success', undoCallback = null) {
             const container = document.getElementById('toast-container');
             if (!container) return;
+            while (container.children.length >= 2) {
+                container.firstElementChild.remove();
+            }
             const toast = document.createElement('div');
 
             let bgStyle = 'bg-slate-900/95 text-white border-slate-700/80 shadow-slate-900/30';
@@ -2546,6 +2561,9 @@
                     <span class="flex-1 break-words leading-tight">${escapeHtml(message)}</span>
                 </div>
                 ${undoBtnHtml}
+                <button type="button" onclick="this.parentElement.remove()" class="text-white/75 hover:text-white text-xs pl-1 shrink-0" aria-label="Dismiss">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
             `;
 
             container.appendChild(toast);
@@ -3214,7 +3232,7 @@
                                     </div>
                                 </div>
 
-                                <button type="button" onclick="openCameraCaptureModal()" class="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-4 text-center bg-slate-50/60 dark:bg-slate-800/40 hover:border-indigo-500 transition flex flex-col items-center justify-center space-x-1">
+                                <button type="button" onclick="openCameraCaptureModal()" class="border-2 border-dashed border-slate-300 dark:border-slate-700 rounded-2xl p-4 text-center bg-slate-50/60 dark:bg-slate-800/40 hover:border-indigo-500 transition flex flex-col items-center justify-center space-y-1">
                                     <div class="w-10 h-10 rounded-2xl bg-violet-50 dark:bg-violet-950/60 text-violet-600 dark:text-violet-400 flex items-center justify-center text-xs"><i class="fa-solid fa-camera"></i></div>
                                     <p class="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Capture Bill</p>
                                     <p class="text-[9px] text-slate-400">Use Camera</p>
@@ -5253,15 +5271,38 @@
             `;
         }
 
-        function openHomeExpenseChartModal(selectedCategoryKey = null) {
-            const filtered = getFilteredExpenses();
-            const { segments, grandTotal } = computeAutoCategoryBreakdown(filtered);
+        function openHomeExpenseChartModal(selectedCategoryKey = null, chartMonthFilter = null) {
+            const isAdmin = isAdminOrDev(state.currentUser);
+            const scopeRecords = isAdmin
+                ? [...state.expenses]
+                : state.expenses.filter(e => e.userId === state.currentUser.id);
+
+            const availableMonths = Array.from(new Set(
+                scopeRecords.map(e => e.date ? e.date.substring(0, 7) : null).filter(Boolean)
+            )).sort().reverse();
+
+            let activeMonth = chartMonthFilter;
+            if (activeMonth === null || activeMonth === undefined) {
+                activeMonth = (state.filterMonth && state.filterMonth !== 'All') ? state.filterMonth : 'All';
+            }
+
+            const baseRecords = getFilteredExpenses().filter(e =>
+                activeMonth === 'All' || (e.date && e.date.startsWith(activeMonth))
+            );
+
+            const { segments, grandTotal } = computeAutoCategoryBreakdown(baseRecords);
             const activeSegs = segments.filter(s => s.amount > 0);
             const root = document.getElementById('modal-root');
 
+            const monthNavOptions = ['All', ...availableMonths];
+            const currMonthIdx = monthNavOptions.indexOf(activeMonth);
+            const prevMonth = currMonthIdx < monthNavOptions.length - 1 ? monthNavOptions[currMonthIdx + 1] : null;
+            const nextMonth = currMonthIdx > 0 ? monthNavOptions[currMonthIdx - 1] : null;
+            const monthDisplayLabel = activeMonth === 'All' ? 'All Months' : formatMonthName(activeMonth);
+
             if (selectedCategoryKey) {
                 const catMeta = AUTO_CATEGORY_GROUPS.find(g => g.key === selectedCategoryKey) || AUTO_CATEGORY_GROUPS[AUTO_CATEGORY_GROUPS.length - 1];
-                const matching = filtered.filter(e => classifyExpenseFallback(e) === selectedCategoryKey);
+                const matching = baseRecords.filter(e => classifyExpenseFallback(e) === selectedCategoryKey);
                 const catTotal = matching.reduce((s, e) => s + Number(e.amount || 0), 0);
                 const catPct = grandTotal > 0 ? Math.round((catTotal / grandTotal) * 100) : 0;
 
@@ -5271,8 +5312,8 @@
                             <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden shrink-0"></div>
 
                             <div class="flex items-center justify-between shrink-0">
-                                <button type="button" onclick="openHomeExpenseChartModal()" class="px-3 py-1.5 rounded-full bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition active:scale-95">
-                                    <i class="fa-solid fa-arrow-left text-[10px]"></i><span>All Categories</span>
+                                <button type="button" onclick="openHomeExpenseChartModal(null, '${activeMonth}')" class="px-3 py-1.5 rounded-full bg-slate-100/90 dark:bg-slate-800/90 hover:bg-slate-200/80 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-1.5 transition active:scale-95">
+                                    <i class="fa-solid fa-arrow-left text-[10px]"></i><span>Back to Chart</span>
                                 </button>
                                 <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100/90 dark:bg-slate-800/90 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center transition">
                                     <i class="fa-solid fa-xmark text-xs"></i>
@@ -5282,30 +5323,30 @@
                             <div class="rounded-3xl p-4 sm:p-5 text-white shrink-0 relative overflow-hidden shadow-lg" style="background: linear-gradient(135deg, ${catMeta.color}, #0f172a 140%)">
                                 <div class="flex items-center justify-between gap-3">
                                     <div class="flex items-center gap-3 min-w-0">
-                                        <div class="w-11 h-11 rounded-2xl bg-white/15 backdrop-blur-md border border-white/25 flex items-center justify-center text-white shrink-0">
+                                        <div class="w-11 h-11 rounded-full bg-white/15 backdrop-blur-md border border-white/25 flex items-center justify-center text-white shrink-0">
                                             <i class="fa-solid ${catMeta.icon} text-base"></i>
                                         </div>
                                         <div class="min-w-0">
-                                            <span class="text-[10px] font-semibold uppercase tracking-widest text-white/75 block">Category Detail</span>
+                                            <span class="text-[10px] font-semibold uppercase tracking-widest text-white/75 block">${escapeHtml(monthDisplayLabel)}</span>
                                             <h3 class="font-bold text-base sm:text-lg text-white truncate">${escapeHtml(catMeta.label)}</h3>
                                         </div>
                                     </div>
                                     <span class="px-2.5 py-1 rounded-full bg-white/15 border border-white/20 text-xs font-extrabold tabular-nums shrink-0">${catPct}%</span>
                                 </div>
                                 <div class="mt-4 pt-3 border-t border-white/15 flex items-baseline justify-between gap-2">
-                                    <span class="text-xl sm:text-2xl font-extrabold tabular-nums tracking-tight">${formatCurrency(catTotal)}</span>
-                                    <span class="text-xs text-white/80 font-medium">${matching.length} ${matching.length === 1 ? 'expense' : 'expenses'}</span>
+                                    <span class="text-xl sm:text-2xl font-extrabold tabular-nums tracking-tight">-${formatCurrency(catTotal)}</span>
+                                    <span class="text-xs text-white/80 font-medium">${matching.length} ${matching.length === 1 ? 'transaction' : 'transactions'}</span>
                                 </div>
                             </div>
 
                             <div class="space-y-2 flex-1 overflow-y-auto no-scrollbar pr-0.5 bg-white dark:bg-transparent">
-                                ${matching.length === 0 ? `<p class="text-xs text-slate-500 text-center py-8">No expenses in this category.</p>` : matching.map(e => `
+                                ${matching.length === 0 ? `<p class="text-xs text-slate-500 text-center py-8">No transactions in this category.</p>` : matching.map(e => `
                                     <div class="bg-white dark:bg-slate-800/70 rounded-2xl p-3.5 border border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3 shadow-sm">
                                         <div class="min-w-0 flex-1">
                                             <p class="font-semibold text-xs sm:text-sm text-slate-900 dark:text-white truncate">${escapeHtml(e.title)}</p>
                                             <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">${formatDate(e.date)}${e.userName ? ` • ${escapeHtml(e.userName)}` : ''}${e.clientNamePlace ? ` • ${escapeHtml(e.clientNamePlace)}` : ''}</p>
                                         </div>
-                                        <span class="font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums shrink-0">${formatCurrency(e.amount)}</span>
+                                        <span class="font-bold text-xs sm:text-sm text-slate-900 dark:text-white tabular-nums shrink-0">-${formatCurrency(e.amount)}</span>
                                     </div>
                                 `).join('')}
                             </div>
@@ -5315,118 +5356,152 @@
                 return;
             }
 
-            // Semicircular Arc Gauge Geometry (180-degree top arc)
-            const gx = 120, gy = 112, gr = 86, gsw = 16;
-            const halfCirc = Math.PI * gr;
-            const segGap = activeSegs.length > 1 ? 5 : 0;
-            let arcOffset = 0;
-            const gaugeArcs = grandTotal > 0 && activeSegs.length > 0
+            // Full 360° Donut Chart with External Floating Circular Icon Badges & Percentages
+            const cx = 160, cy = 138, r = 68, sw = 18;
+            const circ = 2 * Math.PI * r;
+            let cumFraction = 0;
+
+            const donutArcs = grandTotal > 0 && activeSegs.length > 0
                 ? activeSegs.map(seg => {
-                    const rawLen = (seg.amount / grandTotal) * halfCirc;
-                    const dashLen = Math.max(3, rawLen - segGap);
-                    const el = `<path d="M ${gx - gr} ${gy} A ${gr} ${gr} 0 0 1 ${gx + gr} ${gy}" fill="none" stroke="${seg.ringColor}" stroke-width="${gsw}" stroke-linecap="round" stroke-dasharray="${dashLen.toFixed(2)} ${(halfCirc * 2).toFixed(2)}" stroke-dashoffset="${(-arcOffset).toFixed(2)}"></path>`;
-                    arcOffset += rawLen;
-                    return el;
+                    const frac = seg.amount / grandTotal;
+                    const dashLen = frac * circ;
+                    const offset = -cumFraction * circ;
+                    cumFraction += frac;
+                    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${seg.color}" stroke-width="${sw}" stroke-dasharray="${dashLen.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 ${cx} ${cy})" class="cursor-pointer transition-opacity hover:opacity-85" onclick="openHomeExpenseChartModal('${seg.key}', '${activeMonth}')"></circle>`;
+                }).join('')
+                : `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="currentColor" class="text-slate-200 dark:text-slate-800" stroke-width="${sw}"></circle>`;
+
+            let badgeAngleAcc = -Math.PI / 2;
+            const badgeNodes = grandTotal > 0 && activeSegs.length > 0
+                ? activeSegs.map(seg => {
+                    const frac = seg.amount / grandTotal;
+                    const sliceAngle = frac * 2 * Math.PI;
+                    const midAngle = badgeAngleAcc + sliceAngle / 2;
+                    badgeAngleAcc += sliceAngle;
+
+                    if (seg.pct < 4 && activeSegs.length > 4) return '';
+
+                    const badgeRadius = 104;
+                    const bx = cx + badgeRadius * Math.cos(midAngle);
+                    const by = cy + badgeRadius * Math.sin(midAngle);
+                    const isTopHalf = Math.sin(midAngle) < -0.25;
+                    const isRightSide = Math.cos(midAngle) >= 0;
+
+                    const labelX = isTopHalf
+                        ? bx + (isRightSide ? 24 : -24)
+                        : bx;
+                    const labelY = isTopHalf
+                        ? by + 4
+                        : by + 25;
+
+                    return `
+                        <g class="cursor-pointer" onclick="openHomeExpenseChartModal('${seg.key}', '${activeMonth}')">
+                            <circle cx="${bx.toFixed(1)}" cy="${by.toFixed(1)}" r="14" fill="${seg.color}" stroke="#ffffff" stroke-width="2"></circle>
+                            <foreignObject x="${(bx - 10).toFixed(1)}" y="${(by - 10).toFixed(1)}" width="20" height="20">
+                                <div xmlns="http://www.w3.org/1999/xhtml" style="width:20px;height:20px;display:flex;align-items:center;justify-content:center;color:#ffffff;font-size:10px;">
+                                    <i class="fa-solid ${seg.icon}"></i>
+                                </div>
+                            </foreignObject>
+                            <text x="${labelX.toFixed(1)}" y="${labelY.toFixed(1)}" text-anchor="middle" fill="currentColor" class="text-[10.5px] font-semibold fill-slate-500 dark:fill-slate-300 tabular-nums">${seg.pct}%</text>
+                        </g>
+                    `;
                 }).join('')
                 : '';
 
-            const topCat = activeSegs[0] || null;
-            const activeCount = activeSegs.length;
-            const withBillsCount = filtered.filter(e => Boolean(e.billAttachment)).length;
-
             root.innerHTML = `
                 <div class="fixed inset-0 z-[60] bg-slate-950/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
-                    <div class="bg-white dark:bg-slate-900 rounded-t-[32px] sm:rounded-[32px] p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-4 max-h-[90vh] flex flex-col border-t sm:border border-slate-200 dark:border-white/15">
+                    <div class="bg-white dark:bg-slate-900 rounded-t-[32px] sm:rounded-[32px] p-5 sm:p-6 max-w-md w-full shadow-2xl space-y-3 max-h-[92vh] flex flex-col border-t sm:border border-slate-200 dark:border-white/15">
                         <div class="w-10 h-1 rounded-full bg-slate-300 dark:bg-slate-700 mx-auto sm:hidden shrink-0"></div>
 
-                        <div class="flex items-center justify-between gap-2 shrink-0">
-                            <div class="flex items-center gap-2.5 min-w-0">
-                                <div class="w-9 h-9 rounded-2xl bg-indigo-600/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                                    <i class="fa-solid fa-chart-simple text-sm"></i>
-                                </div>
-                                <div class="min-w-0">
-                                    <h3 class="font-bold text-base sm:text-lg text-slate-900 dark:text-white tracking-tight truncate">Smart Spend Analytics</h3>
-                                    <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">AI-classified expense distribution</p>
-                                </div>
+                        <!-- Top Month Navigation Header (< 📅 Month Year >) -->
+                        <div class="flex items-center justify-between gap-2 pt-0.5 shrink-0">
+                            <button type="button" ${prevMonth ? `onclick="openHomeExpenseChartModal(null, '${prevMonth}')"` : 'disabled'} class="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 transition">
+                                <i class="fa-solid fa-chevron-left text-xs"></i>
+                            </button>
+
+                            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                                <i class="fa-regular fa-calendar text-sm text-slate-400"></i>
+                                <span class="text-sm font-semibold tracking-tight">${escapeHtml(monthDisplayLabel)}</span>
                             </div>
-                            <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-800 dark:hover:text-white flex items-center justify-center transition shrink-0">
-                                <i class="fa-solid fa-xmark text-xs"></i>
+
+                            <div class="flex items-center gap-1">
+                                <button type="button" ${nextMonth ? `onclick="openHomeExpenseChartModal(null, '${nextMonth}')"` : 'disabled'} class="w-9 h-9 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-25 transition">
+                                    <i class="fa-solid fa-chevron-right text-xs"></i>
+                                </button>
+                                <button type="button" onclick="closeModal()" class="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-slate-700 dark:hover:text-white flex items-center justify-center transition ml-1" title="Close">
+                                    <i class="fa-solid fa-xmark text-xs"></i>
+                                </button>
+                            </div>
+                        </div>
+
+                        <!-- Circular Donut Chart with Floating Icon Badges & Center Total -->
+                        <div class="relative flex flex-col items-center justify-center shrink-0 py-1">
+                            <svg class="w-full max-w-[320px] h-[270px] overflow-visible select-none" viewBox="0 0 320 276">
+                                ${donutArcs}
+                                ${badgeNodes}
+                            </svg>
+                            <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-16">
+                                <span class="text-[11px] font-medium text-slate-400 dark:text-slate-400">Total Expenses</span>
+                                <span class="text-xl sm:text-2xl font-bold tracking-tight tabular-nums text-slate-800 dark:text-white mt-0.5 truncate max-w-[124px]">${formatCurrency(grandTotal)}</span>
+                            </div>
+                        </div>
+
+                        <!-- AI Categorization Bar -->
+                        <div class="flex items-center justify-between px-1 shrink-0">
+                            <span class="text-[11px] font-semibold text-slate-400 dark:text-slate-500 flex items-center gap-1.5">
+                                <i class="fa-solid fa-wand-magic-sparkles text-indigo-500 text-[10px]"></i>
+                                <span>AI Smart Categories</span>
+                            </span>
+                            <button type="button" id="ai-reclassify-btn" onclick="triggerManualAiRecategorize('${activeMonth}')" class="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1">
+                                <i class="fa-solid fa-rotate text-[10px]"></i>
+                                <span>Re-analyze with AI</span>
                             </button>
                         </div>
 
-                        <!-- Solid White Light / Dark Hero Card with Semicircular Gauge -->
-                        <div class="rounded-[26px] bg-white dark:from-[#13112b] dark:via-slate-900/95 dark:to-indigo-950/80 dark:bg-gradient-to-br border border-slate-200/80 dark:border-white/15 shadow-sm p-4 sm:p-5 shrink-0 relative overflow-hidden">
-                            <div class="relative flex flex-col items-center">
-                                <div class="relative w-full max-w-[240px] h-[126px] flex items-end justify-center">
-                                    <svg class="w-full h-full overflow-visible" viewBox="0 0 240 124">
-                                        <path d="M ${gx - gr} ${gy} A ${gr} ${gr} 0 0 1 ${gx + gr} ${gy}" fill="none" stroke="currentColor" class="text-slate-200 dark:text-white/10" stroke-width="${gsw}" stroke-linecap="round"></path>
-                                        ${gaugeArcs}
-                                    </svg>
-                                    <div class="absolute bottom-1 inset-x-0 flex flex-col items-center text-center px-6">
-                                        <span class="text-[9.5px] font-bold uppercase tracking-[0.16em] text-indigo-600/80 dark:text-indigo-200/75">Total Analyzed</span>
-                                        <span class="text-xl sm:text-2xl font-extrabold tracking-tight tabular-nums text-slate-900 dark:text-white truncate max-w-[165px] mt-0.5">${formatCurrency(grandTotal)}</span>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-slate-200/70 dark:border-white/10 text-center">
-                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
-                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">Entries</span>
-                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 block">${filtered.length}</span>
-                                </div>
-                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
-                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">Groups</span>
-                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-slate-900 dark:text-white mt-0.5 block">${activeCount}</span>
-                                </div>
-                                <div class="bg-slate-50 dark:bg-white/[0.06] rounded-2xl py-2 px-1.5 border border-slate-200/70 dark:border-white/[0.08]">
-                                    <span class="text-[9.5px] text-slate-500 dark:text-indigo-200/70 uppercase font-semibold block">With Bills</span>
-                                    <span class="text-xs sm:text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-300 mt-0.5 block truncate">${withBillsCount}</span>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="flex items-center justify-between px-1 shrink-0">
-                            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">Categories</span>
-                            <span class="text-[11px] text-slate-400">Tap tile to view items</span>
-                        </div>
-
-                        <!-- 2-Column Bento Category Grid -->
-                        <div class="flex-1 overflow-y-auto no-scrollbar pr-0.5 bg-white dark:bg-transparent rounded-2xl">
+                        <!-- Clean Category Breakdown List -->
+                        <div class="flex-1 overflow-y-auto no-scrollbar divide-y divide-slate-100 dark:divide-slate-800/80 px-1">
                             ${activeSegs.length === 0 ? `
-                                <div class="rounded-2xl p-6 text-center bg-white dark:bg-slate-800/50 border border-slate-200/70 dark:border-slate-700/70">
-                                    <p class="text-xs text-slate-500 dark:text-slate-400">No expense records to categorize yet.</p>
+                                <div class="py-8 text-center">
+                                    <p class="text-xs text-slate-400">No expense transactions found for this period.</p>
                                 </div>
-                            ` : `
-                                <div class="grid grid-cols-2 gap-2.5 pb-1 bg-white dark:bg-transparent">
-                                    ${activeSegs.map(seg => `
-                                        <button type="button" onclick="openHomeExpenseChartModal('${seg.key}')" class="bg-white dark:bg-slate-800/75 hover:bg-slate-50 dark:hover:bg-slate-800 p-3.5 rounded-2xl border border-slate-200/80 dark:border-white/[0.09] text-left transition active:scale-[0.97] flex flex-col justify-between gap-2.5 shadow-sm">
-                                            <div class="flex items-center justify-between gap-2">
-                                                <div class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0" style="background:${seg.color}1a; color:${seg.color}">
-                                                    <i class="fa-solid ${seg.icon} text-xs"></i>
-                                                </div>
-                                                <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums" style="background:${seg.color}18; color:${seg.color}">${seg.pct}%</span>
-                                            </div>
-                                            <div class="min-w-0">
-                                                <p class="text-[11px] font-semibold text-slate-500 dark:text-slate-400 truncate">${escapeHtml(seg.label)}</p>
-                                                <p class="text-sm font-extrabold text-slate-900 dark:text-white tabular-nums truncate mt-0.5">${formatCurrency(seg.amount)}</p>
-                                            </div>
-                                            <div class="space-y-1">
-                                                <div class="h-1.5 w-full rounded-full bg-slate-100 dark:bg-slate-700/80 overflow-hidden">
-                                                    <div class="h-full rounded-full transition-all duration-500" style="width:${Math.max(6, seg.pct)}%; background:${seg.color}"></div>
-                                                </div>
-                                                <div class="flex items-center justify-between text-[10px] text-slate-400">
-                                                    <span>${seg.count} ${seg.count === 1 ? 'item' : 'items'}</span>
-                                                    <i class="fa-solid fa-arrow-up-right-from-square text-[8px]"></i>
-                                                </div>
-                                            </div>
-                                        </button>
-                                    `).join('')}
-                                </div>
-                            `}
+                            ` : activeSegs.map(seg => `
+                                <button type="button" onclick="openHomeExpenseChartModal('${seg.key}', '${activeMonth}')" class="w-full py-3.5 flex items-center justify-between gap-3 hover:bg-slate-50/80 dark:hover:bg-slate-800/40 rounded-2xl px-2 transition text-left group">
+                                    <div class="flex items-center gap-3.5 min-w-0 flex-1">
+                                        <div class="w-10 h-10 rounded-full flex items-center justify-center text-white shrink-0 shadow-sm" style="background-color: ${seg.color};">
+                                            <i class="fa-solid ${seg.icon} text-sm"></i>
+                                        </div>
+                                        <div class="min-w-0 flex-1">
+                                            <p class="text-sm font-semibold text-slate-700 dark:text-slate-100 truncate">${escapeHtml(seg.key)}</p>
+                                            <p class="text-[11px] text-slate-400 dark:text-slate-400 mt-0.5">${seg.count} ${seg.count === 1 ? 'transaction' : 'transactions'}</p>
+                                        </div>
+                                    </div>
+                                    <div class="flex items-center gap-2 shrink-0">
+                                        <span class="text-sm font-semibold text-slate-500 dark:text-slate-300 tabular-nums">-${formatCurrency(seg.amount)}</span>
+                                        <i class="fa-solid fa-chevron-right text-[11px] text-slate-300 dark:text-slate-600 group-hover:translate-x-0.5 transition-transform"></i>
+                                    </div>
+                                </button>
+                            `).join('')}
                         </div>
                     </div>
                 </div>
             `;
+        }
+
+        async function triggerManualAiRecategorize(activeMonth = 'All') {
+            const btn = document.getElementById('ai-reclassify-btn');
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fa-solid fa-circle-notch fa-spin text-[10px]"></i><span>Analyzing...</span>';
+            }
+            try {
+                const updated = await analyzeExpensesWithAI(state.expenses, true);
+                softRender();
+                openHomeExpenseChartModal(null, activeMonth);
+                showToast(updated ? 'AI updated expense categories!' : 'All expenses already categorized!', 'success');
+            } catch (e) {
+                openHomeExpenseChartModal(null, activeMonth);
+                showToast('Smart local classification applied.', 'info');
+            }
         }
 
         function renderAdminTab() {
@@ -6807,6 +6882,7 @@
                 window.activeUnsubscribers.forEach(unsub => { try { unsub(); } catch (e) { } });
                 window.activeUnsubscribers = [];
             }
+            initialNotificationsLoaded = false;
             window.__listenersStarted = false;
             window.FB = { db, storage, collection, getDocs, setDoc, doc, deleteDoc, updateDoc, onSnapshot, query, orderBy, runTransaction, storageRef, uploadString, getDownloadURL, deleteObject };
             if (typeof window.startAppListeners === 'function') {
