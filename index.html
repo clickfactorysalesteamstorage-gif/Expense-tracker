@@ -991,6 +991,11 @@
 
         <div id="app" class="flex-1 flex flex-col min-h-0 overflow-hidden relative"></div>
 
+        <button type="button" id="persistent-fab" onclick="openAddExpenseTab()" aria-label="Add Expense"
+            class="hidden liquid-fab fixed right-5 sm:right-[max(1.25rem,calc(50vw-14.75rem))] bottom-[max(calc(env(safe-area-inset-bottom,14px)+82px),96px)] w-14 h-14 rounded-full flex items-center justify-center text-xl z-50 active:scale-90">
+            <i class="fa-solid fa-plus"></i>
+        </button>
+
         <div id="persistent-nav-wrapper" class="hidden liquid-nav-container">
             <nav id="liquid-nav" class="liquid-dock" aria-label="Primary">
                 <div id="liquid-bubble" class="liquid-bubble" aria-hidden="true"></div>
@@ -1186,6 +1191,8 @@
         let knownNotificationIds = new Set();
         let initialNotificationsLoaded = false;
         let lastHapticAlphaStep = -1;
+        let recentWalletResetUndo = null;
+        let recentExcessResetUndo = null;
 
         const state = {
             currentUser: null,
@@ -2614,7 +2621,7 @@
 
             toast.className = `${bgStyle} border px-3 py-2 rounded-xl shadow-lg flex items-center justify-between text-[11px] sm:text-xs font-medium transform transition-all duration-300 translate-y-[20px] opacity-0 pointer-events-auto gap-2 backdrop-blur-xl`;
 
-            const wantsUndo = undoCallback && (!state.currentUser || !isAdminOrDev(state.currentUser));
+            const wantsUndo = Boolean(undoCallback);
             const undoBtnHtml = wantsUndo
                 ? `<button id="toast-undo-btn" class="px-2 py-0.5 bg-white text-slate-900 rounded-lg font-bold text-[11px] hover:bg-slate-100 transition shrink-0 shadow-sm">Undo</button>`
                 : '';
@@ -2647,7 +2654,7 @@
             setTimeout(() => {
                 toast.classList.add('translate-y-[20px]', 'opacity-0');
                 setTimeout(() => toast.remove(), 300);
-            }, 4000);
+            }, wantsUndo ? 6000 : 4000);
         }
 
         function formatCurrency(amount) {
@@ -2697,6 +2704,10 @@
         }
 
         async function applyAutoDeleteSetting(newState) {
+            if (!isDeveloper(state.currentUser)) {
+                showToast('Access restricted to Developer accounts.', 'error');
+                return;
+            }
             const { db, doc, setDoc } = window.FB;
             try {
                 await setDoc(doc(db, 'settings', 'app_settings'), { ...state.appSettings, autoDeleteEnabled: newState }, { merge: true });
@@ -2707,6 +2718,10 @@
         }
 
         function toggleAutoDeleteSetting() {
+            if (!isDeveloper(state.currentUser)) {
+                showToast('Access restricted to Developer accounts.', 'error');
+                return;
+            }
             const newState = !state.appSettings.autoDeleteEnabled;
             if (newState) {
                 showConfirmModal(
@@ -3066,14 +3081,20 @@
         }
 
         function openAddWalletModal(userId) {
+            const targetUser = state.users.find(u => u.id === userId);
             const userName = uName(userId);
+            const currWallet = round2(targetUser?.wallet || 0);
+            const currExcess = round2(targetUser?.excessSpent || 0);
+            const canReset = isAdminOrDev(state.currentUser);
+            const hasWalletUndo = Boolean(canReset && recentWalletResetUndo && recentWalletResetUndo.userId === userId);
+            const hasExcessUndo = Boolean(canReset && recentExcessResetUndo && recentExcessResetUndo.userId === userId);
             const userTxns = state.walletTransactions
                 .filter(t => t.userId === userId)
                 .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
             const root = document.getElementById('modal-root');
             root.innerHTML = `
-                <div class="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
+                <div id="manage-wallet-modal-backdrop" data-wallet-user-id="${escapeHtml(userId)}" class="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn">
                     <div class="ios-glass-modal bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4 max-h-[85vh] flex flex-col">
                         <div class="flex items-center justify-between shrink-0 pb-1 border-b border-slate-100 dark:border-slate-800/80">
                             <div>
@@ -3086,6 +3107,42 @@
                                 <i class="fa-solid fa-xmark text-sm"></i>
                             </button>
                         </div>
+
+                        <div class="grid grid-cols-2 gap-2.5 shrink-0 text-center">
+                            <div class="bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-800/60 rounded-2xl p-2.5">
+                                <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300 uppercase tracking-wider block">Wallet Balance</span>
+                                <span class="text-sm font-bold text-slate-900 dark:text-white tabular-nums mt-0.5 block">${formatCurrency(currWallet)}</span>
+                            </div>
+                            <div class="bg-rose-50/80 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-800/60 rounded-2xl p-2.5">
+                                <span class="text-[10px] font-semibold text-rose-600 dark:text-rose-300 uppercase tracking-wider block">Excess Due</span>
+                                <span class="text-sm font-bold ${currExcess > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-900 dark:text-white'} tabular-nums mt-0.5 block">${formatCurrency(currExcess)}</span>
+                            </div>
+                        </div>
+
+                        ${(hasWalletUndo || hasExcessUndo) ? `
+                            <div class="space-y-1.5 shrink-0">
+                                ${hasWalletUndo ? `
+                                    <div class="bg-sky-50/90 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                                        <span class="text-sky-800 dark:text-sky-200 font-medium truncate">
+                                            <i class="fa-solid fa-rotate-left mr-1 text-sky-600 dark:text-sky-400"></i>Reset Wallet (${formatCurrency(recentWalletResetUndo.amount)})
+                                        </span>
+                                        <button type="button" onclick="undoLastWalletReset('${userId}')" class="px-2.5 py-1 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold shrink-0 shadow-sm transition">
+                                            Undo Reset
+                                        </button>
+                                    </div>
+                                ` : ''}
+                                ${hasExcessUndo ? `
+                                    <div class="bg-sky-50/90 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                                        <span class="text-sky-800 dark:text-sky-200 font-medium truncate">
+                                            <i class="fa-solid fa-rotate-left mr-1 text-sky-600 dark:text-sky-400"></i>Reset Excess (${formatCurrency(recentExcessResetUndo.amount)})
+                                        </span>
+                                        <button type="button" onclick="undoLastExcessReset('${userId}')" class="px-2.5 py-1 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-bold shrink-0 shadow-sm transition">
+                                            Undo Reset
+                                        </button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        ` : ''}
 
                         <form onsubmit="handleWalletAdd(event, '${userId}')" class="space-y-3 shrink-0 pt-1">
                             <div class="w-full">
@@ -3103,6 +3160,18 @@
                                 <i class="fa-solid fa-check"></i>
                                 <span>Process Funds / Shortage</span>
                             </button>
+                            ${canReset ? `
+                                <div class="grid grid-cols-2 gap-2 pt-0.5">
+                                    <button type="button" onclick="confirmResetUserWallet('${userId}')" class="py-2.5 px-3 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900/60 active:scale-[0.98] text-rose-600 dark:text-rose-300 border border-rose-200/80 dark:border-rose-800/70 font-semibold rounded-2xl transition text-[11px] flex items-center justify-center gap-1.5">
+                                        <i class="fa-solid fa-rotate-left text-[10px]"></i>
+                                        <span>Reset Wallet</span>
+                                    </button>
+                                    <button type="button" onclick="confirmResetUserExcess('${userId}')" class="py-2.5 px-3 bg-amber-50 dark:bg-amber-950/60 hover:bg-amber-100 dark:hover:bg-amber-900/60 active:scale-[0.98] text-amber-700 dark:text-amber-300 border border-amber-200/80 dark:border-amber-800/70 font-semibold rounded-2xl transition text-[11px] flex items-center justify-center gap-1.5">
+                                        <i class="fa-solid fa-eraser text-[10px]"></i>
+                                        <span>Reset Excess</span>
+                                    </button>
+                                </div>
+                            ` : ''}
                         </form>
 
                         <div class="space-y-2.5 flex-1 overflow-y-auto no-scrollbar pr-0.5 pt-3 border-t border-slate-200/70 dark:border-slate-800/80">
@@ -4201,6 +4270,21 @@
                             <div class="flex items-center justify-between px-1">
                                 <div class="pr-2">
                                     <h4 class="font-semibold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
+                                        <i class="fa-solid fa-clock-rotate-left text-indigo-500"></i>
+                                        <span>2-Month Auto-Delete</span>
+                                    </h4>
+                                    <p class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Auto-delete expenses older than 2 months.</p>
+                                </div>
+                                <button type="button" onclick="toggleAutoDeleteSetting()" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${autoDeleteOn ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'}">
+                                    <span class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${autoDeleteOn ? 'translate-x-5' : 'translate-x-0'}"></span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="pt-3 border-t border-slate-200/60 dark:border-slate-800 space-y-3">
+                            <div class="flex items-center justify-between px-1">
+                                <div class="pr-2">
+                                    <h4 class="font-semibold text-xs text-slate-900 dark:text-white flex items-center gap-1.5">
                                         <i class="fa-solid fa-screwdriver-wrench text-amber-500"></i>
                                         <span>App Maintenance Mode</span>
                                     </h4>
@@ -4291,20 +4375,7 @@
                     <div class="ios-glass-card rounded-3xl p-5 sm:p-6 shadow-sm space-y-4 w-full mt-3">
                         <h3 class="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider px-1">Admin Management</h3>
 
-                        <div class="flex items-center justify-between py-2 px-1">
-                            <div>
-                                <h4 class="font-semibold text-xs text-slate-900 dark:text-white flex items-center space-x-2">
-                                    <i class="fa-solid fa-clock-rotate-left text-indigo-500"></i>
-                                    <span>2-Month Auto-Delete</span>
-                                </h4>
-                                <p class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Auto-delete expenses older than 2 months.</p>
-                            </div>
-                            <button onclick="toggleAutoDeleteSetting()" class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${autoDeleteOn ? 'bg-indigo-600' : 'bg-slate-300 dark:bg-slate-700'}">
-                                <span class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${autoDeleteOn ? 'translate-x-5' : 'translate-x-0'}"></span>
-                            </button>
-                        </div>
-
-                        <div class="space-y-2.5 pt-2 border-t border-slate-200/50 dark:border-slate-800">
+                        <div class="space-y-2.5">
                             ${navBtn("switchTab('recycle')", '<i class="fa-solid fa-trash-can text-amber-500"></i>', 'Recycle Bin', state.recycleBin.length > 0 ? `<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-600 text-[10px] font-bold">${state.recycleBin.length}</span>` : '')}
                             ${navBtn("switchTab('userRecycle')", '<i class="fa-solid fa-user-slash text-rose-500"></i>', 'Deleted Users Bin', visibleDeletedUsers.length > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-600 text-[10px] font-bold">${visibleDeletedUsers.length}</span>` : '')}
                             ${navBtn("switchTab('requests')", '<i class="fa-solid fa-key text-amber-500"></i>', 'Password Requests', pendingRequestsCount > 0 ? `<span class="px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-600 text-[10px] font-bold">${pendingRequestsCount} Pending</span>` : '')}
@@ -4591,11 +4662,13 @@
             const app = document.getElementById('app');
             const header = document.getElementById('persistent-header');
             const navWrapper = document.getElementById('persistent-nav-wrapper');
+            const fabBtn = document.getElementById('persistent-fab');
             if (!app) return;
 
             if (state.isDbLoading) {
                 if (header) header.classList.add('hidden');
                 if (navWrapper) navWrapper.classList.add('hidden');
+                if (fabBtn) fabBtn.classList.add('hidden');
                 app.innerHTML = renderDatabaseLoadingScreen();
                 return;
             }
@@ -4603,6 +4676,7 @@
             if (!state.currentUser) {
                 if (header) header.classList.add('hidden');
                 if (navWrapper) navWrapper.classList.add('hidden');
+                if (fabBtn) fabBtn.classList.add('hidden');
                 app.innerHTML = renderAuthScreen();
                 return;
             }
@@ -4610,12 +4684,14 @@
             if (state.appSettings && state.appSettings.maintenanceMode && !isDeveloper(state.currentUser)) {
                 if (header) header.classList.add('hidden');
                 if (navWrapper) navWrapper.classList.add('hidden');
+                if (fabBtn) fabBtn.classList.add('hidden');
                 app.innerHTML = renderMaintenanceScreen();
                 return;
             }
 
             if (header) header.classList.remove('hidden');
             if (navWrapper) navWrapper.classList.remove('hidden');
+            if (fabBtn) fabBtn.classList.toggle('hidden', state.activeTab !== 'home');
             syncPersistentHeader();
             syncPersistentNavbar();
 
@@ -4630,12 +4706,6 @@
                 <main id="main-content" class="flex-1 overflow-y-auto px-4 sm:px-5 ${animClass}">
                     ${getActiveTabContent()}
                 </main>
-                ${state.activeTab === 'home' ? `
-                    <button type="button" onclick="openAddExpenseTab()" aria-label="Add Expense"
-                        class="liquid-fab fixed right-5 bottom-24 w-14 h-14 rounded-full flex items-center justify-center text-xl z-40 active:scale-90">
-                        <i class="fa-solid fa-plus"></i>
-                    </button>
-                ` : ''}
             `;
 
             if (state.justFinishedLoading) {
@@ -4731,6 +4801,11 @@
         function syncPersistentNavbar() {
             const nav = document.getElementById('liquid-nav');
             const bubble = document.getElementById('liquid-bubble');
+            const fabBtn = document.getElementById('persistent-fab');
+            if (fabBtn) {
+                const showFab = Boolean(state.currentUser && !state.isDbLoading && state.activeTab === 'home');
+                fabBtn.classList.toggle('hidden', !showFab);
+            }
             if (!nav || !bubble || !state.currentUser) return;
 
             const isAdmin = isAdminOrDev(state.currentUser);
@@ -5863,6 +5938,230 @@
                     openAddWalletModal(userId);
                 }
             );
+        }
+
+        function confirmResetUserWallet(userId) {
+            if (!isAdminOrDev(state.currentUser)) {
+                showToast('Access restricted to Administrators.', 'error');
+                return;
+            }
+            const targetUser = state.users.find(u => u.id === userId);
+            if (!targetUser) return;
+            const prevWallet = round2(targetUser.wallet || 0);
+            if (prevWallet <= 0) {
+                showToast('Wallet balance is already ₹0.', 'info');
+                return;
+            }
+            showConfirmModal(
+                'Reset Wallet Balance',
+                `Reset ${targetUser.name}'s available wallet balance from ${formatCurrency(prevWallet)} to ₹0? Excess due will remain unchanged.`,
+                async () => {
+                    try {
+                        const { db, doc, updateDoc, setDoc } = window.FB;
+                        await updateDoc(doc(db, 'users', userId), { wallet: 0 });
+                        targetUser.wallet = 0;
+                        if (state.currentUser && state.currentUser.id === userId) {
+                            state.currentUser.wallet = 0;
+                            persistCurrentUser(state.currentUser);
+                        }
+
+                        const txnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
+                        await setDoc(doc(db, 'walletTransactions', txnId), {
+                            id: txnId,
+                            userId,
+                            type: 'shortage',
+                            title: 'Wallet Reset by Admin',
+                            subtitle: 'Admin reset available wallet balance to ₹0',
+                            amount: prevWallet,
+                            timestamp: new Date().toISOString(),
+                            performedBy: state.currentUser.name
+                        });
+
+                        await createAppNotification({
+                            recipientId: userId,
+                            type: 'wallet_debit',
+                            title: 'Wallet Reset by Admin',
+                            message: `Your available wallet balance (${formatCurrency(prevWallet)}) was reset to ₹0 by ${state.currentUser.name}.`,
+                            amount: prevWallet,
+                            triggeredBy: state.currentUser.name
+                        });
+
+                        recentWalletResetUndo = { userId, amount: prevWallet, txnId };
+                        showToast(`Reset ${targetUser.name}'s wallet to ₹0.`, 'success', async () => {
+                            await undoLastWalletReset(userId);
+                        });
+                        openAddWalletModal(userId);
+                    } catch (err) {
+                        showToast('Failed to reset wallet balance.', 'error');
+                    }
+                }
+            );
+        }
+
+        async function undoLastWalletReset(userId) {
+            if (!isAdminOrDev(state.currentUser)) return;
+            if (!recentWalletResetUndo || recentWalletResetUndo.userId !== userId) return;
+            const { amount, txnId } = recentWalletResetUndo;
+            recentWalletResetUndo = null;
+
+            const targetUser = state.users.find(u => u.id === userId);
+            if (!targetUser) return;
+
+            try {
+                const { db, doc, updateDoc, setDoc, deleteDoc } = window.FB;
+                const restoredWallet = round2((targetUser.wallet || 0) + amount);
+                await updateDoc(doc(db, 'users', userId), { wallet: restoredWallet });
+                targetUser.wallet = restoredWallet;
+                if (state.currentUser && state.currentUser.id === userId) {
+                    state.currentUser.wallet = restoredWallet;
+                    persistCurrentUser(state.currentUser);
+                }
+
+                if (txnId) {
+                    try { await deleteDoc(doc(db, 'walletTransactions', txnId)); } catch (e) { }
+                }
+
+                const undoTxnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
+                await setDoc(doc(db, 'walletTransactions', undoTxnId), {
+                    id: undoTxnId,
+                    userId,
+                    type: 'undo_refund',
+                    title: 'Undo Wallet Reset',
+                    subtitle: `Restored available wallet balance of ${formatCurrency(amount)}`,
+                    amount,
+                    timestamp: new Date().toISOString(),
+                    performedBy: state.currentUser.name
+                });
+
+                await createAppNotification({
+                    recipientId: userId,
+                    type: 'wallet_credit',
+                    title: 'Wallet Reset Undone',
+                    message: `Your wallet balance of ${formatCurrency(amount)} was restored by ${state.currentUser.name}.`,
+                    amount,
+                    triggeredBy: state.currentUser.name
+                });
+
+                showToast(`Wallet reset undone! Restored ${formatCurrency(amount)}.`, 'info');
+                const activeModal = document.getElementById('manage-wallet-modal-backdrop');
+                if (activeModal && activeModal.dataset.walletUserId === userId) {
+                    openAddWalletModal(userId);
+                }
+            } catch (err) {
+                showToast('Failed to undo wallet reset.', 'error');
+            }
+        }
+
+        function confirmResetUserExcess(userId) {
+            if (!isAdminOrDev(state.currentUser)) {
+                showToast('Access restricted to Administrators.', 'error');
+                return;
+            }
+            const targetUser = state.users.find(u => u.id === userId);
+            if (!targetUser) return;
+            const prevExcess = round2(targetUser.excessSpent || 0);
+            if (prevExcess <= 0) {
+                showToast('Excess due is already ₹0.', 'info');
+                return;
+            }
+            showConfirmModal(
+                'Reset Excess Due',
+                `Clear ${targetUser.name}'s excess spent due from ${formatCurrency(prevExcess)} to ₹0? Available wallet balance will remain unchanged.`,
+                async () => {
+                    try {
+                        const { db, doc, updateDoc, setDoc } = window.FB;
+                        await updateDoc(doc(db, 'users', userId), { excessSpent: 0 });
+                        targetUser.excessSpent = 0;
+                        if (state.currentUser && state.currentUser.id === userId) {
+                            state.currentUser.excessSpent = 0;
+                            persistCurrentUser(state.currentUser);
+                        }
+
+                        const txnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
+                        await setDoc(doc(db, 'walletTransactions', txnId), {
+                            id: txnId,
+                            userId,
+                            type: 'excess_cleared',
+                            title: 'Excess Due Reset by Admin',
+                            subtitle: 'Admin cleared excess spent due to ₹0',
+                            amount: prevExcess,
+                            timestamp: new Date().toISOString(),
+                            performedBy: state.currentUser.name
+                        });
+
+                        await createAppNotification({
+                            recipientId: userId,
+                            type: 'wallet_credit',
+                            title: 'Excess Due Reset by Admin',
+                            message: `Your excess spent due (${formatCurrency(prevExcess)}) was cleared to ₹0 by ${state.currentUser.name}.`,
+                            amount: prevExcess,
+                            triggeredBy: state.currentUser.name
+                        });
+
+                        recentExcessResetUndo = { userId, amount: prevExcess, txnId };
+                        showToast(`Reset ${targetUser.name}'s excess due to ₹0.`, 'success', async () => {
+                            await undoLastExcessReset(userId);
+                        });
+                        openAddWalletModal(userId);
+                    } catch (err) {
+                        showToast('Failed to reset excess due.', 'error');
+                    }
+                }
+            );
+        }
+
+        async function undoLastExcessReset(userId) {
+            if (!isAdminOrDev(state.currentUser)) return;
+            if (!recentExcessResetUndo || recentExcessResetUndo.userId !== userId) return;
+            const { amount, txnId } = recentExcessResetUndo;
+            recentExcessResetUndo = null;
+
+            const targetUser = state.users.find(u => u.id === userId);
+            if (!targetUser) return;
+
+            try {
+                const { db, doc, updateDoc, setDoc, deleteDoc } = window.FB;
+                const restoredExcess = round2((targetUser.excessSpent || 0) + amount);
+                await updateDoc(doc(db, 'users', userId), { excessSpent: restoredExcess });
+                targetUser.excessSpent = restoredExcess;
+                if (state.currentUser && state.currentUser.id === userId) {
+                    state.currentUser.excessSpent = restoredExcess;
+                    persistCurrentUser(state.currentUser);
+                }
+
+                if (txnId) {
+                    try { await deleteDoc(doc(db, 'walletTransactions', txnId)); } catch (e) { }
+                }
+
+                const undoTxnId = 'txn_' + Date.now() + '_' + Math.random().toString(36).substring(2, 5);
+                await setDoc(doc(db, 'walletTransactions', undoTxnId), {
+                    id: undoTxnId,
+                    userId,
+                    type: 'shortage',
+                    title: 'Undo Excess Due Reset',
+                    subtitle: `Restored excess spent due of ${formatCurrency(amount)}`,
+                    amount,
+                    timestamp: new Date().toISOString(),
+                    performedBy: state.currentUser.name
+                });
+
+                await createAppNotification({
+                    recipientId: userId,
+                    type: 'wallet_debit',
+                    title: 'Excess Reset Undone',
+                    message: `Your excess spent due of ${formatCurrency(amount)} was restored by ${state.currentUser.name}.`,
+                    amount,
+                    triggeredBy: state.currentUser.name
+                });
+
+                showToast(`Excess reset undone! Restored ${formatCurrency(amount)}.`, 'info');
+                const activeModal = document.getElementById('manage-wallet-modal-backdrop');
+                if (activeModal && activeModal.dataset.walletUserId === userId) {
+                    openAddWalletModal(userId);
+                }
+            } catch (err) {
+                showToast('Failed to undo excess reset.', 'error');
+            }
         }
 
         function startEditExpense(expenseId) {
