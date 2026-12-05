@@ -978,6 +978,34 @@
             -webkit-animation: submitCheckDraw 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
             animation: submitCheckDraw 0.38s cubic-bezier(0.22, 1, 0.36, 1) forwards;
         }
+
+        @keyframes splashLogoEntrance {
+            0% {
+                opacity: 0;
+                transform: scale(0.84) translateY(12px);
+            }
+            100% {
+                opacity: 1;
+                transform: scale(1) translateY(0);
+            }
+        }
+
+        @keyframes splashShimmer {
+            0% {
+                transform: translateX(-100%);
+            }
+            100% {
+                transform: translateX(220%);
+            }
+        }
+
+        .splash-entrance {
+            animation: splashLogoEntrance 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
+        }
+
+        .splash-progress-bar {
+            animation: splashShimmer 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
     </style>
 </head>
 
@@ -1212,6 +1240,7 @@
                 return isNaN(raw) ? 0.01 : Math.min(0.90, Math.max(0.01, raw));
             })(),
             isDbLoading: true,
+            showSplashScreen: true,
             justFinishedLoading: false,
             users: DEFAULT_SEED_USERS.map(u => ({ ...u })),
             expenses: [],
@@ -2222,7 +2251,7 @@
                 state.justFinishedLoading = true;
                 render();
             }
-        }, 3500);
+        }, 1200);
 
         function getMyNotifications() {
             if (!state.currentUser) return [];
@@ -2377,7 +2406,7 @@
                         }
                     }
                 }
-                if (!isFromCache) {
+                if (!isFromCache || fetchedUsers.length > 0) {
                     initialSyncFlags.users = true;
                 }
                 if (state.isDbLoading) checkInitialSyncComplete(); else softRender();
@@ -2591,6 +2620,51 @@
             `;
         }
 
+        function renderAppStartScreen() {
+            return `
+                <div id="app-start-screen" class="flex-1 flex flex-col items-center justify-between px-6 py-12 text-center select-none relative overflow-hidden">
+                    <!-- Ambient Studio Glow -->
+                    <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div class="w-80 h-80 rounded-full bg-indigo-500/12 dark:bg-indigo-500/20 blur-3xl"></div>
+                    </div>
+
+                    <div class="h-4"></div>
+
+                    <!-- Center Brand Emblem -->
+                    <div class="relative flex flex-col items-center splash-entrance">
+                        <div class="relative w-28 h-28 rounded-[32px] ios-glass-card flex items-center justify-center p-4 shadow-2xl border border-slate-200/80 dark:border-white/15 mb-6">
+                            <img src="https://clickfactoryphotography.com/wp-content/uploads/2022/04/crop-logo.gif" alt="Click Factory" class="w-full h-full object-contain" onerror="this.src='https://placehold.co/88x88/4f46e5/ffffff?text=CF'">
+                        </div>
+
+                        <span class="px-3 py-1 rounded-full bg-indigo-500/10 dark:bg-indigo-400/15 text-indigo-600 dark:text-indigo-300 text-[10px] font-bold uppercase tracking-[0.22em] mb-2.5 border border-indigo-500/20">
+                            Studio Finance Suite
+                        </span>
+                        <h1 class="text-2xl sm:text-3xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                            Click Factory
+                        </h1>
+                        <p class="text-xs sm:text-sm font-medium text-slate-500 dark:text-slate-400 mt-1">
+                            Expense &amp; Wallet Tracker
+                        </p>
+
+                        <!-- Animated Startup Progress Bar -->
+                        <div class="w-44 h-1.5 rounded-full bg-slate-200/90 dark:bg-slate-800/90 overflow-hidden mt-8 relative">
+                            <div class="splash-progress-bar h-full w-1/2 rounded-full bg-gradient-to-r from-indigo-500 via-violet-500 to-indigo-500"></div>
+                        </div>
+                    </div>
+
+                    <!-- Footer Credit -->
+                    <div class="relative space-y-1 opacity-80 splash-entrance">
+                        <p class="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400 dark:text-slate-500">
+                            Initializing Workspace
+                        </p>
+                        <p class="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                            Crafted by <span class="font-bold text-indigo-600 dark:text-indigo-400">SATISH KUMAR</span>
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
         function triggerZoomOutEntrance() {
             const main = document.getElementById('main-content');
             if (!main) return;
@@ -2621,7 +2695,7 @@
 
             toast.className = `${bgStyle} border px-3 py-2 rounded-xl shadow-lg flex items-center justify-between text-[11px] sm:text-xs font-medium transform transition-all duration-300 translate-y-[20px] opacity-0 pointer-events-auto gap-2 backdrop-blur-xl`;
 
-            const wantsUndo = Boolean(undoCallback);
+            const wantsUndo = typeof undoCallback === 'function';
             const undoBtnHtml = wantsUndo
                 ? `<button id="toast-undo-btn" class="px-2 py-0.5 bg-white text-slate-900 rounded-lg font-bold text-[11px] hover:bg-slate-100 transition shrink-0 shadow-sm">Undo</button>`
                 : '';
@@ -2658,7 +2732,7 @@
         }
 
         function formatCurrency(amount) {
-            return '₹' + Number(amount).toLocaleString('en-IN');
+            return '₹' + Number(amount || 0).toLocaleString('en-IN');
         }
 
         function formatDate(dateString) {
@@ -2700,8 +2774,45 @@
                 title: get('expense-title') ? get('expense-title').value : '',
                 date: get('expense-date') ? get('expense-date').value : todayStr(),
                 notes: get('expense-notes') ? get('expense-notes').value : '',
-                noBillConfirmed: get('expense-no-bill-chk') ? get('expense-no-bill-chk').checked : false
+                noBillConfirmed: get('expense-no-bill-chk') ? Boolean(get('expense-no-bill-chk').checked) : false
             };
+        }
+
+        function handleNoBillCheckboxChange(checkbox) {
+            if (!checkbox) return;
+            if (!checkbox.checked) {
+                updateFormCache();
+                return;
+            }
+            checkbox.checked = false;
+            const root = document.getElementById('modal-root');
+            if (!root) return;
+            root.innerHTML = `
+                <div class="fixed inset-0 z-[60] bg-slate-950/65 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn" onclick="if(event.target===this) closeModal()">
+                    <div class="ios-glass-modal rounded-3xl p-6 max-w-sm w-full shadow-2xl space-y-4">
+                        <div class="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center text-xl mx-auto">
+                            <i class="fa-solid fa-file-circle-question"></i>
+                        </div>
+                        <div class="text-center space-y-1">
+                            <h3 class="font-bold text-base text-slate-900 dark:text-white">Confirm Missing Bill</h3>
+                            <p class="text-xs text-slate-500 dark:text-slate-400">Are you sure you do not have a bill or receipt for this expense?</p>
+                        </div>
+                        <div class="grid grid-cols-2 gap-3 pt-2">
+                            <button type="button" onclick="closeModal()" class="py-3 px-4 rounded-2xl bg-slate-100/90 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold hover:bg-slate-200 dark:hover:bg-slate-700 transition">Cancel</button>
+                            <button type="button" id="confirm-no-bill-btn" class="py-3 px-4 rounded-2xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-md transition">Confirm</button>
+                        </div>
+                    </div>
+                </div>
+            `;
+            const confirmBtn = document.getElementById('confirm-no-bill-btn');
+            if (confirmBtn) {
+                confirmBtn.onclick = () => {
+                    closeModal();
+                    const chk = document.getElementById('expense-no-bill-chk');
+                    if (chk) chk.checked = true;
+                    updateFormCache();
+                };
+            }
         }
 
         async function applyAutoDeleteSetting(newState) {
@@ -3376,7 +3487,7 @@
 
                             ${!currentBill ? `
                                 <label class="mt-3 flex items-start gap-2.5 p-3.5 rounded-2xl bg-amber-50/80 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 cursor-pointer select-none">
-                                    <input type="checkbox" id="expense-no-bill-chk" ${noBillChecked ? 'checked' : ''} onchange="updateFormCache()" class="mt-0.5 w-4 h-4 accent-indigo-600 rounded shrink-0">
+                                    <input type="checkbox" id="expense-no-bill-chk" ${noBillChecked ? 'checked' : ''} onchange="handleNoBillCheckboxChange(this)" class="mt-0.5 w-4 h-4 accent-indigo-600 rounded shrink-0">
                                     <span class="text-xs font-medium text-slate-700 dark:text-slate-200 leading-snug">I don't have a bill for this expense</span>
                                 </label>
                             ` : ''}
@@ -4673,6 +4784,14 @@
             const navWrapper = document.getElementById('persistent-nav-wrapper');
             const fabBtn = document.getElementById('persistent-fab');
             if (!app) return;
+
+            if (state.showSplashScreen) {
+                if (header) header.classList.add('hidden');
+                if (navWrapper) navWrapper.classList.add('hidden');
+                if (fabBtn) fabBtn.classList.add('hidden');
+                app.innerHTML = renderAppStartScreen();
+                return;
+            }
 
             if (state.isDbLoading) {
                 if (header) header.classList.add('hidden');
@@ -7285,6 +7404,13 @@
             if (typeof window.startAppListeners === 'function') {
                 window.startAppListeners();
             }
+            setTimeout(() => {
+                if (state.showSplashScreen) {
+                    state.showSplashScreen = false;
+                    state.justFinishedLoading = true;
+                    render();
+                }
+            }, 1350);
         };
 
         if (document.readyState === 'loading') {
@@ -7305,7 +7431,7 @@
                 import("https://www.gstatic.com/firebasejs/10.8.0/firebase-storage.js")
             ]);
 
-            const { getFirestore, enableIndexedDbPersistence, collection, getDocs, setDoc, doc, deleteDoc, updateDoc, onSnapshot, query, orderBy, runTransaction } = firestoreMod;
+            const { getFirestore, initializeFirestore, persistentLocalCache, persistentMultipleTabManager, collection, getDocs, setDoc, doc, deleteDoc, updateDoc, onSnapshot, query, orderBy, runTransaction } = firestoreMod;
             const { getStorage, ref: storageRef, uploadString, getDownloadURL, deleteObject } = storageMod;
 
             const firebaseConfig = {
@@ -7318,55 +7444,17 @@
             };
 
             const appInstance = initializeApp(firebaseConfig);
-            const db = getFirestore(appInstance);
+            let db;
+            try {
+                db = initializeFirestore(appInstance, {
+                    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+                });
+            } catch (e) {
+                db = getFirestore(appInstance);
+            }
             const storage = getStorage(appInstance);
 
-            enableIndexedDbPersistence(db).catch(() => { });
-
-            const usersSnap = await Promise.race([
-                getDocs(collection(db, 'users')),
-                new Promise((_, reject) => setTimeout(() => reject(new Error('Firestore timeout')), 4500))
-            ]);
-
-            if (usersSnap.empty) {
-                for (const u of DEFAULT_SEED_USERS) {
-                    await setDoc(doc(db, 'users', u.id), u);
-                }
-                await setDoc(doc(db, 'settings', 'admin_pass'), { password: 'adminpassword' });
-            } else {
-                for (const d of usersSnap.docs) {
-                    if (isDemoUser({ id: d.id, ...d.data() })) {
-                        deleteDoc(doc(db, 'users', d.id)).catch(() => { });
-                    }
-                }
-                const existingIds = new Set(usersSnap.docs.map(d => d.id));
-                const existingUsernames = new Set(usersSnap.docs.map(d => (d.data().username || '').toLowerCase()));
-                for (const u of DEFAULT_SEED_USERS) {
-                    if (!existingIds.has(u.id) && !existingUsernames.has(u.username)) {
-                        await setDoc(doc(db, 'users', u.id), u);
-                    }
-                }
-            }
-
-            const settingsSnap = await getDocs(collection(db, 'settings'));
-            if (settingsSnap.empty || !settingsSnap.docs.some(d => d.id === 'app_settings')) {
-                await setDoc(doc(db, 'settings', 'app_settings'), {
-                    autoDeleteEnabled: false,
-                    currentVersion: '2.9.0',
-                    gdriveEnabled: false,
-                    gdriveClientId: '',
-                    gdriveFolderId: '',
-                    gdriveBridgeUrl: '',
-                    gdriveSharedToken: '',
-                    gdriveSharedExpiry: 0,
-                    gdriveConnectedEmail: '',
-                    gdriveLastError: '',
-                    maintenanceMode: false,
-                    maintenanceHours: 2,
-                    maintenanceUpdatedAt: ''
-                });
-            }
-
+            // Attach real-time Firestore listeners immediately (serves IndexedDB cache in <50ms, then streams live updates)
             if (Array.isArray(window.activeUnsubscribers)) {
                 window.activeUnsubscribers.forEach(unsub => { try { unsub(); } catch (e) { } });
                 window.activeUnsubscribers = [];
@@ -7377,6 +7465,53 @@
             if (typeof window.startAppListeners === 'function') {
                 window.startAppListeners();
             }
+
+            // Seed default users & settings in parallel in the background without blocking initial render
+            Promise.all([
+                getDocs(collection(db, 'users')),
+                getDocs(collection(db, 'settings'))
+            ]).then(([usersSnap, settingsSnap]) => {
+                const seedWrites = [];
+                if (usersSnap.empty) {
+                    for (const u of DEFAULT_SEED_USERS) {
+                        seedWrites.push(setDoc(doc(db, 'users', u.id), u));
+                    }
+                    seedWrites.push(setDoc(doc(db, 'settings', 'admin_pass'), { password: 'adminpassword' }));
+                } else {
+                    for (const d of usersSnap.docs) {
+                        if (isDemoUser({ id: d.id, ...d.data() })) {
+                            deleteDoc(doc(db, 'users', d.id)).catch(() => { });
+                        }
+                    }
+                    const existingIds = new Set(usersSnap.docs.map(d => d.id));
+                    const existingUsernames = new Set(usersSnap.docs.map(d => (d.data().username || '').toLowerCase()));
+                    for (const u of DEFAULT_SEED_USERS) {
+                        if (!existingIds.has(u.id) && !existingUsernames.has(u.username)) {
+                            seedWrites.push(setDoc(doc(db, 'users', u.id), u));
+                        }
+                    }
+                }
+
+                if (settingsSnap.empty || !settingsSnap.docs.some(d => d.id === 'app_settings')) {
+                    seedWrites.push(setDoc(doc(db, 'settings', 'app_settings'), {
+                        autoDeleteEnabled: false,
+                        currentVersion: '2.9.0',
+                        gdriveEnabled: false,
+                        gdriveClientId: '',
+                        gdriveFolderId: '',
+                        gdriveBridgeUrl: '',
+                        gdriveSharedToken: '',
+                        gdriveSharedExpiry: 0,
+                        gdriveConnectedEmail: '',
+                        gdriveLastError: '',
+                        maintenanceMode: false,
+                        maintenanceHours: 2,
+                        maintenanceUpdatedAt: ''
+                    }));
+                }
+
+                if (seedWrites.length > 0) Promise.all(seedWrites).catch(() => { });
+            }).catch(() => { });
         } catch (err) {
             console.info("Running with local persistence store:", err?.message || err);
         }
